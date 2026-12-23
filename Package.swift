@@ -25,6 +25,7 @@ let package = Package(
                 .linkedFramework("Cocoa"),
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("IOKit"),
+                .linkedFramework("ServiceManagement"),
             ]
         ),
         .testTarget(

@@ -78,9 +78,17 @@ final class DeckStore: ObservableObject {
     // Activity & Config
     @Published var recentActions: [ActionItem] = []
     @Published var config = AppConfig()
+    @Published var loginItemStatus: LoginItemStatus = .disabled
     @Published var selectedTab: DeckTab = .overview
     @Published var toastMessage: String?
     @Published var systemReduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+
+    var launchAtLoginEnabled: Bool {
+        switch loginItemStatus {
+        case .enabled, .requiresApproval: return true
+        case .disabled: return false
+        }
+    }
 
     var onStatusChange: (() -> Void)?
     var onOpenDashboard: ((DeckTab) -> Void)?
@@ -130,6 +138,7 @@ final class DeckStore: ObservableObject {
     init() {
         loadConfig()
         loadPowerPolicy()
+        refreshLoginItemStatus()
         accessibilityObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
             object: nil,
@@ -309,6 +318,7 @@ final class DeckStore: ObservableObject {
                 : nil
 
             let hasIngest = FileManager.default.isExecutableFile(atPath: ingestPath)
+            let loginStatus = LoginItemManager.currentStatus()
             let imsg = (try? String(contentsOf: imsgPath, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "—"
             let wa = (try? String(contentsOf: waPath, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "—"
 
@@ -363,6 +373,7 @@ final class DeckStore: ObservableObject {
                 if let mcp, self.mcpStatus != mcp { self.mcpStatus = mcp }
                 if cfgMtime != prevCfgMtime || prevCfgMtime == nil { self.lastConfigMtime = cfgMtime }
                 if self.hasIngestScript != hasIngest { self.hasIngestScript = hasIngest }
+                if self.loginItemStatus != loginStatus { self.loginItemStatus = loginStatus }
                 if let crons, self.cronJobs != crons { self.cronJobs = crons }
                 if jobsMtime != prevJobsMtime || prevJobsMtime == nil { self.lastJobsMtime = jobsMtime }
                 if let actions, self.recentActions != actions { self.recentActions = actions }
@@ -717,6 +728,21 @@ final class DeckStore: ObservableObject {
             _ = DeckTelemetry.runSync(bin, args: ["cron", enabled ? "resume" : "pause", job.id])
             DispatchQueue.main.async { self?.refreshAll(force: true) }
         }
+    }
+
+    func refreshLoginItemStatus() {
+        let status = LoginItemManager.currentStatus()
+        if loginItemStatus != status { loginItemStatus = status }
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        let result = LoginItemManager.setEnabled(enabled, executablePath: currentExecutablePath)
+        loginItemStatus = result.status
+        showToast(result.message)
+    }
+
+    func openLoginItemsSettings() {
+        LoginItemManager.openSystemSettings()
     }
 
     func openHermesApp() {

@@ -267,4 +267,37 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(oa?.model, "mlx-model")
         XCTAssertEqual(oa?.ctxLabel, "1M")
     }
+
+    func testLoginItemLaunchAgentPlistRoundTrip() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hermesdeck-login-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let plistURL = tmp.appendingPathComponent("\(LaunchAgentLoginHelper.defaultLabel).plist")
+        let xml = LaunchAgentLoginHelper.plistXML(
+            executablePath: "/Applications/HermesDeck.app/Contents/MacOS/HermesDeck",
+            runAtLoad: true
+        )
+        try xml.write(to: plistURL, atomically: true, encoding: .utf8)
+
+        let active = LaunchAgentLoginHelper.detectActiveLaunchAgent(launchAgentsDir: tmp)
+        XCTAssertEqual(active?.label, LaunchAgentLoginHelper.defaultLabel)
+
+        try LaunchAgentLoginHelper.setLaunchAgentRunAtLoad(plistURL: plistURL, enabled: false)
+        XCTAssertNil(LaunchAgentLoginHelper.detectActiveLaunchAgent(launchAgentsDir: tmp))
+
+        let data = try Data(contentsOf: plistURL)
+        let dict = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any]
+        )
+        XCTAssertEqual(dict["RunAtLoad"] as? Bool, false)
+        XCTAssertEqual(dict["KeepAlive"] as? Bool, false)
+
+        try LaunchAgentLoginHelper.setLaunchAgentRunAtLoad(plistURL: plistURL, enabled: true)
+        XCTAssertEqual(
+            LaunchAgentLoginHelper.detectActiveLaunchAgent(launchAgentsDir: tmp)?.label,
+            LaunchAgentLoginHelper.defaultLabel
+        )
+    }
 }

@@ -48,6 +48,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         popover.contentViewController = popHost
 
         applyAppearance()
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("ai.hermes.deck.openDashboard"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.openDashboard(tab: self?.store.selectedTab ?? .overview)
+            }
+        }
         store.refreshAll(force: true)
         store.refreshTelemetry()
         updateStatusIcon()
@@ -288,6 +297,21 @@ if CommandLine.arguments.contains("--mcp-memory") {
     let server = MCPMemoryServer(database: db)
     server.runStdioLoop()
     exit(0)
+}
+
+// Single-instance guard (skip for --render-screenshots so verification can run live)
+if !CommandLine.arguments.contains("--render-screenshots") {
+    let myPID = ProcessInfo.processInfo.processIdentifier
+    let bundleID = Bundle.main.bundleIdentifier ?? "ai.hermes.deck"
+    let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+        .filter { $0.processIdentifier != myPID }
+    if !others.isEmpty {
+        DistributedNotificationCenter.default().post(
+            name: Notification.Name("ai.hermes.deck.openDashboard"),
+            object: nil
+        )
+        exit(0)
+    }
 }
 
 MainActor.assumeIsolated {

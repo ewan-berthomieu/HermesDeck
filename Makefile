@@ -47,8 +47,8 @@ app: build icon
 		'  <key>CFBundleExecutable</key><string>$(APP_NAME)</string>' \
 		'  <key>CFBundleIconFile</key><string>AppIcon</string>' \
 		'  <key>CFBundlePackageType</key><string>APPL</string>' \
-		'  <key>CFBundleShortVersionString</key><string>2.2.1</string>' \
-		'  <key>CFBundleVersion</key><string>221</string>' \
+		'  <key>CFBundleShortVersionString</key><string>2.2.2</string>' \
+		'  <key>CFBundleVersion</key><string>222</string>' \
 		'  <key>LSMinimumSystemVersion</key><string>14.0</string>' \
 		'  <key>LSUIElement</key><true/>' \
 		'  <key>NSHighResolutionCapable</key><true/>' \
@@ -73,6 +73,22 @@ install: app
 		fi; \
 		/usr/libexec/PlistBuddy -c "Set :ProgramArguments:0 $(INSTALL_APP)/Contents/MacOS/$(APP_NAME)" "$(LAUNCH_AGENT)"; \
 		launchctl bootstrap "gui/$$(id -u)" "$(LAUNCH_AGENT)"; \
+	else \
+		mkdir -p "$(HOME)/Library/LaunchAgents"; \
+		DECK_AGENT="$(HOME)/Library/LaunchAgents/$(BUNDLE_ID).plist"; \
+		launchctl bootout "gui/$$(id -u)/$(BUNDLE_ID)" 2>/dev/null || true; \
+		printf '%s\n' \
+			'<?xml version="1.0" encoding="UTF-8"?>' \
+			'<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+			'<plist version="1.0">' \
+			'<dict>' \
+			'  <key>KeepAlive</key><false/>' \
+			'  <key>Label</key><string>$(BUNDLE_ID)</string>' \
+			'  <key>ProgramArguments</key><array><string>$(INSTALL_APP)/Contents/MacOS/$(APP_NAME)</string></array>' \
+			'  <key>RunAtLoad</key><true/>' \
+			'</dict>' \
+			'</plist>' > "$$DECK_AGENT"; \
+		launchctl bootstrap "gui/$$(id -u)" "$$DECK_AGENT"; \
 	fi
 
 screenshots: app

@@ -47,6 +47,7 @@ mcp_servers:
 
 - **Zero-`sudo` Apple Silicon telemetry** — native Mach CPU/RAM, IOKit `IOAccelerator` GPU utilization & memory, and `AppleSmartBattery` / `PowerTelemetryData` wall power draw, bypass status, cycle count, and health.
 - **Power-aware battery policy** — automatic GPU cap and optional model unload thresholds with hysteresis for Splash / Ollama.
+- **Launch at Login & single-instance guard** — toggle automatic startup directly from **Activité & Réglages** (`SMAppService` with automatic LaunchAgent fallback for ad-hoc builds). Re-opening the app brings the existing dashboard forward.
 - **Native macOS appearance & glass** — follows System Light/Dark mode, Reduce Transparency accessibility setting, Accent color (System / subtle Sage / Graphite), and toggleable ambient backdrop depth. Native Liquid Glass sidebar on macOS 26+.
 
 ## Requirements

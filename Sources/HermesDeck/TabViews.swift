@@ -702,8 +702,50 @@ struct ActivitySettingsTabView: View {
     @ObservedObject var store: DeckStore
     @Environment(\.deckPalette) private var palette
 
+    private var loginItemRequiresApproval: Bool {
+        if case .requiresApproval = store.loginItemStatus { return true }
+        return false
+    }
+
+    private var loginItemSubtitle: String {
+        switch store.loginItemStatus {
+        case .enabled(.loginItem, _):
+            return "Actif via Ouverture de session macOS — HermesDeck démarre automatiquement dans la barre des menus."
+        case .enabled(.launchAgent, let label):
+            return "Actif via LaunchAgent utilisateur (\(label)) — HermesDeck démarre automatiquement à la session."
+        case .requiresApproval:
+            return "En attente d'autorisation dans Réglages Système → Général → Ouverture et extensions."
+        case .disabled:
+            return "Désactivé — lancez HermesDeck manuellement ou activez cette option pour démarrer avec macOS."
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            // Démarrage & Session macOS
+            GlassCard(padding: 15, radius: 16) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Lancer à l'ouverture de session")
+                            .font(.system(size: 13.5, weight: .semibold))
+                        Text(loginItemSubtitle)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(loginItemRequiresApproval ? DeckTheme.statusWarn : .secondary)
+                    }
+                    Spacer()
+                    Button("Réglages macOS") { store.openLoginItemsSettings() }
+                        .buttonStyle(DeckGlassButtonStyle(variant: .secondary, size: .compact))
+                    Toggle("", isOn: Binding(
+                        get: { store.launchAtLoginEnabled },
+                        set: { store.setLaunchAtLogin($0) }
+                    ))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .labelsHidden()
+                    .tint(palette.accent)
+                }
+            }
+
             // Apparence & Liquid Glass
             GlassCard(padding: 15, radius: 16) {
                 VStack(alignment: .leading, spacing: 12) {
