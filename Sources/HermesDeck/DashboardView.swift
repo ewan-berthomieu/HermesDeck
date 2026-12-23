@@ -15,8 +15,10 @@ struct DashboardView: View {
     var body: some View {
         ZStack {
             WindowGlassCanvas(style: store.config.glassStyle, reduceTransparency: store.systemReduceTransparency)
+                .ignoresSafeArea()
             if backdropOpacity > 0 {
                 AmbientBackdrop(opacity: backdropOpacity)
+                    .ignoresSafeArea()
             }
 
             HStack(spacing: 14) {
@@ -53,7 +55,20 @@ struct DashboardView: View {
 
                         SidebarStatusFooter(store: store, telemetry: store.telemetry)
                             .padding(.horizontal, 6)
-                            .padding(.vertical, 8)
+                            .padding(.vertical, 6)
+
+                        Button {
+                            NSApplication.shared.terminate(nil)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "power")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text("Quitter HermesDeck")
+                                Spacer()
+                            }
+                        }
+                        .buttonStyle(DeckGlassButtonStyle(variant: .subtle, size: .compact, fullWidth: true))
+                        .help("Quitter complètement HermesDeck (⌘Q)")
                     }
                 }
                 .frame(width: 214)
@@ -101,7 +116,9 @@ struct DashboardView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .padding(14)
+            .padding(.top, 34)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 14)
         }
         .frame(minWidth: 940, minHeight: 620)
         .environment(\.deckGlassStyle, store.config.glassStyle)

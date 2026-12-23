@@ -47,8 +47,8 @@ app: build icon
 		'  <key>CFBundleExecutable</key><string>$(APP_NAME)</string>' \
 		'  <key>CFBundleIconFile</key><string>AppIcon</string>' \
 		'  <key>CFBundlePackageType</key><string>APPL</string>' \
-		'  <key>CFBundleShortVersionString</key><string>2.2.2</string>' \
-		'  <key>CFBundleVersion</key><string>222</string>' \
+		'  <key>CFBundleShortVersionString</key><string>2.2.3</string>' \
+		'  <key>CFBundleVersion</key><string>223</string>' \
 		'  <key>LSMinimumSystemVersion</key><string>14.0</string>' \
 		'  <key>LSUIElement</key><true/>' \
 		'  <key>NSHighResolutionCapable</key><true/>' \
@@ -72,6 +72,7 @@ install: app
 			cp "$(LAUNCH_AGENT)" "$(LAUNCH_AGENT).bak-pre-app"; \
 		fi; \
 		/usr/libexec/PlistBuddy -c "Set :ProgramArguments:0 $(INSTALL_APP)/Contents/MacOS/$(APP_NAME)" "$(LAUNCH_AGENT)"; \
+		/usr/libexec/PlistBuddy -c "Set :KeepAlive false" "$(LAUNCH_AGENT)" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :KeepAlive bool false" "$(LAUNCH_AGENT)"; \
 		launchctl bootstrap "gui/$$(id -u)" "$(LAUNCH_AGENT)"; \
 	else \
 		mkdir -p "$(HOME)/Library/LaunchAgents"; \

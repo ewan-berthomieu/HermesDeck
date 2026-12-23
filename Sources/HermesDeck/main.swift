@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         }
 
         NSApp.setActivationPolicy(.accessory)
+        setupMainMenu()
 
         if let icon = AppIconLoader.image {
             NSApp.applicationIconImage = icon
@@ -30,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         if let button = item.button {
             button.target = self
             button.action = #selector(togglePopover(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
         statusItem = item
 
@@ -125,8 +127,82 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         }
     }
 
+    private func setupMainMenu() {
+        let mainMenu = NSMenu()
+
+        // App menu
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu(title: "HermesDeck")
+        let openItem = NSMenuItem(title: "Ouvrir le tableau de bord", action: #selector(openDashboardFromMenu), keyEquivalent: "0")
+        openItem.target = self
+        appMenu.addItem(openItem)
+        appMenu.addItem(NSMenuItem.separator())
+        appMenu.addItem(NSMenuItem(title: "Masquer HermesDeck", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h"))
+        appMenu.addItem(NSMenuItem.separator())
+        appMenu.addItem(NSMenuItem(title: "Quitter HermesDeck", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        // Edit menu (enables Cmd+C/V/X/A/Z in TextFields)
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Édition")
+        editMenu.addItem(NSMenuItem(title: "Annuler", action: Selector(("undo:")), keyEquivalent: "z"))
+        editMenu.addItem(NSMenuItem.separator())
+        editMenu.addItem(NSMenuItem(title: "Couper", action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
+        editMenu.addItem(NSMenuItem(title: "Copier", action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
+        editMenu.addItem(NSMenuItem(title: "Coller", action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
+        editMenu.addItem(NSMenuItem(title: "Tout sélectionner", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        // Window menu
+        let windowMenuItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "Fenêtre")
+        windowMenu.addItem(NSMenuItem(title: "Fermer la fenêtre", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
+        windowMenu.addItem(NSMenuItem(title: "Réduire", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m"))
+        windowMenuItem.submenu = windowMenu
+        mainMenu.addItem(windowMenuItem)
+
+        NSApp.mainMenu = mainMenu
+    }
+
+    private func showStatusContextMenu(from button: NSStatusBarButton) {
+        let menu = NSMenu()
+        let openItem = NSMenuItem(title: "Ouvrir le tableau de bord", action: #selector(openDashboardFromMenu), keyEquivalent: "")
+        openItem.target = self
+        menu.addItem(openItem)
+
+        let refreshItem = NSMenuItem(title: "Actualiser", action: #selector(refreshFromMenu), keyEquivalent: "")
+        refreshItem.target = self
+        menu.addItem(refreshItem)
+
+        menu.addItem(NSMenuItem.separator())
+        let quitItem = NSMenuItem(title: "Quitter HermesDeck", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(quitItem)
+
+        statusItem?.menu = menu
+        button.performClick(nil)
+        statusItem?.menu = nil
+    }
+
+    @objc private func openDashboardFromMenu() {
+        popover.performClose(nil)
+        openDashboard(tab: store.selectedTab)
+    }
+
+    @objc private func refreshFromMenu() {
+        store.refreshAll(force: true)
+        store.refreshTelemetry()
+    }
+
     @objc private func togglePopover(_ sender: AnyObject?) {
         guard let button = statusItem?.button else { return }
+        if let event = NSApp.currentEvent,
+           event.type == .rightMouseUp || (event.type == .leftMouseUp && event.modifierFlags.contains(.control)) {
+            popover.performClose(sender)
+            showStatusContextMenu(from: button)
+            return
+        }
         if popover.isShown {
             popover.performClose(sender)
         } else {
@@ -156,7 +232,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         host.view.wantsLayer = true
         host.view.layer?.backgroundColor = NSColor.clear.cgColor
 
-        let win = NSWindow(contentViewController: host)
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1080, height: 700),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
         win.title = "HermesDeck"
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
@@ -164,11 +245,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         win.backgroundColor = .clear
         win.isMovableByWindowBackground = true
         win.hasShadow = true
-        win.setContentSize(NSSize(width: 1080, height: 700))
-        win.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-        win.center()
         win.isReleasedWhenClosed = false
         win.delegate = self
+        win.contentViewController = host
+        win.setContentSize(NSSize(width: 1080, height: 700))
+        win.standardWindowButton(.closeButton)?.isHidden = false
+        win.standardWindowButton(.miniaturizeButton)?.isHidden = false
+        win.standardWindowButton(.zoomButton)?.isHidden = false
+        win.center()
         dashboardWindow = win
         dashboardVisible = true
         updateTimers()
@@ -224,7 +308,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             t.decodeHistory = [d * 0.72, d * 0.84, d * 0.91, d * 0.96, d * 1.04, d * 0.99, d * 1.02, d]
         }
 
-        func savePNG<V: View>(_ view: V, size: NSSize, dark: Bool, name: String) {
+        func savePNG<V: View>(_ view: V, size: NSSize, dark: Bool, name: String, titled: Bool = false) {
             let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             NSApp.setActivationPolicy(.regular)
             NSApp.appearance = appearance
@@ -235,12 +319,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
                 .preferredColorScheme(dark ? .dark : .light)
             let host = NSHostingView(rootView: wrapped)
             host.frame = NSRect(origin: .zero, size: size)
+            let mask: NSWindow.StyleMask = titled
+                ? [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+                : [.borderless]
             let win = NSWindow(
                 contentRect: NSRect(origin: CGPoint(x: 120, y: 120), size: size),
-                styleMask: [.borderless],
+                styleMask: mask,
                 backing: .buffered,
                 defer: false
             )
+            if titled {
+                win.title = "HermesDeck"
+                win.titleVisibility = .hidden
+                win.titlebarAppearsTransparent = true
+                win.standardWindowButton(.closeButton)?.isHidden = false
+                win.standardWindowButton(.miniaturizeButton)?.isHidden = false
+                win.standardWindowButton(.zoomButton)?.isHidden = false
+            }
             win.isOpaque = false
             win.backgroundColor = .clear
             win.hasShadow = false
@@ -277,12 +372,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             store.selectedTab = tab
             if tab == .brain {
                 store.brainKindFilter = "preference"
-                savePNG(DashboardView(store: store), size: NSSize(width: 1080, height: 700), dark: true, name: "brain_preferences_dark.png")
+                savePNG(DashboardView(store: store), size: NSSize(width: 1080, height: 700), dark: true, name: "brain_preferences_dark.png", titled: true)
                 store.brainKindFilter = "all"
             }
-            savePNG(DashboardView(store: store), size: NSSize(width: 1080, height: 700), dark: true, name: "\(slug)_dark.png")
+            savePNG(DashboardView(store: store), size: NSSize(width: 1080, height: 700), dark: true, name: "\(slug)_dark.png", titled: true)
             if tab == .overview || tab == .settings {
-                savePNG(DashboardView(store: store), size: NSSize(width: 1080, height: 700), dark: false, name: "\(slug)_light.png")
+                savePNG(DashboardView(store: store), size: NSSize(width: 1080, height: 700), dark: false, name: "\(slug)_light.png", titled: true)
             }
         }
 

@@ -288,7 +288,7 @@ struct PopoverView: View {
                             .font(.system(size: 11.5, weight: .medium))
                     }
                     .buttonStyle(DeckGlassButtonStyle(variant: .icon, size: .compact))
-                    .help("Quitter HermesDeck")
+                    .help("Quitter complètement HermesDeck (⌘Q)")
                 }
             }
             .padding(14)
