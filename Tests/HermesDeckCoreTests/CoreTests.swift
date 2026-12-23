@@ -1,0 +1,270 @@
+import XCTest
+@testable import HermesDeckCore
+
+final class CoreTests: XCTestCase {
+    func testBrainStatsJSONParsing() {
+        let json = #"{"active": 379, "archived": 98, "edges": 4, "by_kind": {"decision": 12, "error_fix": 10, "fact": 143, "infra": 136, "preference": 21, "procedure": 57}}"#
+        let stats = DeckParsers.parseBrainStatsJSON(json)
+        XCTAssertEqual(stats.active, 379)
+        XCTAssertEqual(stats.archived, 98)
+        XCTAssertEqual(stats.edges, 4)
+        XCTAssertEqual(stats.byKind["procedure"], 57)
+        XCTAssertEqual(stats.byKind["fact"], 143)
+    }
+
+    func testPowerTelemetryParsingBypass() {
+        let sample = """
+          |   "ExternalConnected" = Yes
+          |   "IsCharging" = No
+          |   "CurrentCapacity" = 90
+          |   "CycleCount" = 17
+          |   "AdapterDetails" = {"Watts"=94,"AdapterVoltage"=20000}
+          |   "BatteryData" = {"AppleRawMaxCapacity"=6458,"DesignCapacity"=6195}
+          |   "PowerTelemetryData" = {"SystemLoad"=6877,"SystemPowerIn"=6877,"BatteryPower"=0,"SystemVoltageIn"=19996,"SystemCurrentIn"=344}
+        """
+        let p = DeckParsers.parseAppleSmartBattery(sample)
+        XCTAssertTrue(p.valid)
+        XCTAssertTrue(p.onAC)
+        XCTAssertTrue(p.bypassActive)
+        XCTAssertEqual(p.percent, 90)
+        XCTAssertEqual(p.cycleCount, 17)
+        XCTAssertEqual(p.adapterWatts, 94)
+        XCTAssertEqual(p.systemLoadWatts, 6.877, accuracy: 0.01)
+        XCTAssertEqual(p.systemPowerInWatts, 6.877, accuracy: 0.01)
+        XCTAssertEqual(p.batteryPowerWatts, 0.0, accuracy: 0.01)
+        XCTAssertEqual(p.voltageInV, 19.996, accuracy: 0.01)
+        XCTAssertEqual(p.currentInA, 0.344, accuracy: 0.01)
+        XCTAssertEqual(p.healthPercent, 104)
+    }
+
+    func testPowerTelemetryDictParsing() {
+        let dictBypass: [String: Any] = [
+            "ExternalConnected": true,
+            "IsCharging": false,
+            "CurrentCapacity": NSNumber(value: 90),
+            "CycleCount": NSNumber(value: 17),
+            "AdapterDetails": ["Watts": NSNumber(value: 94)],
+            "BatteryData": ["AppleRawMaxCapacity": NSNumber(value: 6458), "DesignCapacity": NSNumber(value: 6195)],
+            "PowerTelemetryData": [
+                "SystemLoad": NSNumber(value: 6877),
+                "SystemPowerIn": NSNumber(value: 6877),
+                "BatteryPower": NSNumber(value: 0),
+                "SystemVoltageIn": NSNumber(value: 19996),
+                "SystemCurrentIn": NSNumber(value: 344),
+            ],
+        ]
+        let p = DeckParsers.parseAppleSmartBatteryDict(dictBypass)
+        XCTAssertTrue(p.valid)
+        XCTAssertTrue(p.bypassActive)
+        XCTAssertEqual(p.systemLoadWatts, 6.877, accuracy: 0.01)
+        XCTAssertEqual(p.healthPercent, 104)
+
+        let dictDischarge: [String: Any] = [
+            "ExternalConnected": false,
+            "IsCharging": false,
+            "CurrentCapacity": 72,
+            "PowerTelemetryData": [
+                "SystemLoad": 11500,
+                "SystemPowerIn": 0,
+                "BatteryPower": Int64(-11500),
+            ],
+        ]
+        let pd = DeckParsers.parseAppleSmartBatteryDict(dictDischarge)
+        XCTAssertFalse(pd.onAC)
+        XCTAssertFalse(pd.bypassActive)
+        XCTAssertEqual(pd.batteryPowerWatts, -11.5, accuracy: 0.01)
+    }
+
+    func testPowerPolicyHysteresisAndBoost() {
+        let policy = PowerPolicy()
+        let onBattMid = PowerInfo(onAC: false, percent: 52, valid: true)
+        let stayMid = PowerPolicyEngine.evaluate(
+            policy: policy, power: onBattMid, previousBand: .mid,
+            isInteractiveActive: false, splashHealthy: true, splashUnloaded: false, autoUnloadedByPolicy: false
+        )
+        XCTAssertEqual(stayMid.band, .mid)
+        XCTAssertEqual(stayMid.gpuShare, 55)
+
+        let boosted = PowerPolicyEngine.evaluate(
+            policy: policy, power: onBattMid, previousBand: .mid,
+            isInteractiveActive: true, splashHealthy: true, splashUnloaded: false, autoUnloadedByPolicy: false
+        )
+        XCTAssertEqual(boosted.gpuShare, 70)
+
+        let critical = PowerInfo(onAC: false, percent: 14, valid: true)
+        let unload = PowerPolicyEngine.evaluate(
+            policy: policy, power: critical, previousBand: .low,
+            isInteractiveActive: false, splashHealthy: true, splashUnloaded: false, autoUnloadedByPolicy: false
+        )
+        XCTAssertTrue(unload.shouldUnload)
+    }
+
+    func testAppConfigBackwardsCompatibility() throws {
+        let legacyJSON = #"{"splashURL":"http://127.0.0.1:8000","splashLaunchAgent":"com.test.splash","hermesAppPath":"/Applications/Hermes.app","webAppURL":""}"#
+        let decoded = try JSONDecoder().decode(AppConfig.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.appearanceMode, .system)
+        XCTAssertEqual(decoded.glassStyle, .system)
+        XCTAssertEqual(decoded.accentStyle, .system)
+        XCTAssertTrue(decoded.ambientBackdrop)
+        XCTAssertEqual(decoded.inferenceEngine, .auto)
+        XCTAssertEqual(decoded.splashLaunchAgent, "com.test.splash")
+    }
+
+    func testBrainDatabaseNoTruncationAndFTS5() {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("hd_test_\(UUID().uuidString)")
+        let dbPath = tmpDir.appendingPathComponent("brain.db").path
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let db = BrainDatabase(dbPath: dbPath)
+        db.ensureSchema()
+
+        // Insert 65 facts + 15 preferences (more than old 60 limit!)
+        for i in 1...15 {
+            XCTAssertNotNil(db.remember(content: "Pref \(i): dark mode preferred", kind: "preference", subject: "Preference \(i)", tags: "ui,pref", importance: 7))
+        }
+        for i in 1...65 {
+            XCTAssertNotNil(db.remember(content: "Fact \(i): swift native sqlite works", kind: "fact", subject: "Fact \(i)", tags: "swift,db", importance: 5))
+        }
+
+        let s = db.stats()
+        XCTAssertEqual(s.active, 80)
+        XCTAssertEqual(s.byKind["preference"], 15)
+        XCTAssertEqual(s.byKind["fact"], 65)
+
+        // All 15 preferences MUST be returned even though 65 newer facts exist!
+        let prefs = db.listMemories(kind: "preference", limit: 500)
+        XCTAssertEqual(prefs.count, 15)
+
+        // FTS5 search with recordAccess
+        let hits = db.search(query: "dark mode", kind: "preference", limit: 20, recordAccess: true)
+        XCTAssertEqual(hits.count, 15)
+
+        // Fallback LIKE search (punctuation / substring)
+        let likeHits = db.search(query: "Pref 12:", kind: nil, limit: 10)
+        XCTAssertTrue(likeHits.contains(where: { $0.subject == "Preference 12" }))
+
+        // Forget & link
+        XCTAssertTrue(db.forget(id: prefs[0].id))
+        XCTAssertTrue(db.link(src: "HermesDeck", rel: "uses", dst: "SQLite"))
+        let after = db.stats()
+        XCTAssertEqual(after.active, 79)
+        XCTAssertEqual(after.archived, 1)
+        XCTAssertEqual(after.edges, 1)
+    }
+
+    func testMCPMemoryServerProtocol() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("hd_mcp_\(UUID().uuidString)")
+        let dbPath = tmpDir.appendingPathComponent("brain.db").path
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let server = MCPMemoryServer(database: BrainDatabase(dbPath: dbPath))
+
+        let initResp = server.handleRequestLine(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
+        XCTAssertNotNil(initResp)
+        XCTAssertTrue(initResp!.contains("hermesdeck-memory"))
+
+        // Notification must not reply
+        XCTAssertNil(server.handleRequestLine(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#))
+
+        let toolsResp = server.handleRequestLine(#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
+        XCTAssertNotNil(toolsResp)
+        XCTAssertTrue(toolsResp!.contains("brain_remember"))
+        XCTAssertTrue(toolsResp!.contains("brain_recall"))
+        XCTAssertTrue(toolsResp!.contains("brain_stats"))
+
+        let rememberResp = server.handleRequestLine(#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"brain_remember","arguments":{"content":"Local AI runs fast on Apple Silicon","kind":"fact","subject":"Apple Silicon","importance":8}}}"#)
+        XCTAssertNotNil(rememberResp)
+        XCTAssertTrue(rememberResp!.contains("ok"))
+
+        let recallResp = server.handleRequestLine(#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"brain_recall","arguments":{"query":"Apple Silicon"}}}"#)
+        XCTAssertNotNil(recallResp)
+        XCTAssertTrue(recallResp!.contains("Local AI runs fast"))
+
+        let statsResp = server.handleRequestLine(#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"brain_stats","arguments":{}}}"#)
+        XCTAssertNotNil(statsResp)
+        XCTAssertTrue(statsResp!.contains("\\\"active\\\":1") || statsResp!.contains("\"active\":1"))
+    }
+
+    func testHermesMCPConfiguratorSafeInstall() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("hd_cfg_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        // 1. Existing brain-memory must NOT be overwritten
+        let existingPath = tmpDir.appendingPathComponent("existing.yaml").path
+        let existingYAML = """
+        mcp_servers:
+          brain-memory:
+            command: /opt/python
+            args:
+              - brain_memory_mcp.py
+        """
+        try existingYAML.write(toFile: existingPath, atomically: true, encoding: .utf8)
+        XCTAssertEqual(HermesMCPConfigurator.inspect(configPath: existingPath), .alreadyConfigured(serverName: "brain-memory"))
+        _ = try HermesMCPConfigurator.installIntoHermesConfig(configPath: existingPath, executablePath: "/Applications/HermesDeck.app/Contents/MacOS/HermesDeck")
+        let afterExisting = try String(contentsOfFile: existingPath, encoding: .utf8)
+        XCTAssertFalse(afterExisting.contains("hermesdeck-memory"))
+
+        // 2. Fresh config gets hermesdeck-memory cleanly injected
+        let cleanPath = tmpDir.appendingPathComponent("clean.yaml").path
+        let cleanYAML = """
+        model: local
+        mcp_servers:
+          context7:
+            command: context7-mcp
+        """
+        try cleanYAML.write(toFile: cleanPath, atomically: true, encoding: .utf8)
+        XCTAssertEqual(HermesMCPConfigurator.inspect(configPath: cleanPath), .notConfigured)
+        _ = try HermesMCPConfigurator.installIntoHermesConfig(configPath: cleanPath, executablePath: "/Applications/HermesDeck.app/Contents/MacOS/HermesDeck")
+        XCTAssertEqual(HermesMCPConfigurator.inspect(configPath: cleanPath), .alreadyConfigured(serverName: "hermesdeck-memory"))
+        let updated = try String(contentsOfFile: cleanPath, encoding: .utf8)
+        XCTAssertTrue(updated.contains("context7:"))
+        XCTAssertTrue(updated.contains("--mcp-memory"))
+    }
+
+    func testMultiEngineParsers() {
+        let splashProm = """
+        splash_decode_output_tokens_total 500
+        splash_decode_wall_milliseconds_total 2500
+        splash_prefill_input_tokens_total 1000
+        splash_prefill_wall_milliseconds_total 500
+        splash_ttft_p50_milliseconds 180
+        splash_itl_p50_milliseconds 5.2
+        splash_decode_tokens_per_second 192.4
+        splash_prefill_tokens_per_second 2450.0
+        splash_gpu_share_percent 85
+        """
+        let sp = InferenceEngineClient.parseSplashMetrics(splashProm)
+        XCTAssertNotNil(sp)
+        XCTAssertEqual(sp?.gpuSharePercent, 85)
+        XCTAssertEqual(sp?.decodeAvgTokS ?? 0, 192.4, accuracy: 0.1)
+
+        let llamaProm = """
+        llamacpp:tokens_predicted_total 320
+        llamacpp:prompt_tokens_total 640
+        llamacpp:predicted_tokens_seconds 64.0
+        llamacpp:prompt_tokens_seconds 320.0
+        """
+        let ll = InferenceEngineClient.parseLlamaCppMetrics(llamaProm)
+        XCTAssertNotNil(ll)
+        XCTAssertEqual(ll?.decodeAvgTokS ?? 0, 64.0, accuracy: 0.1)
+        XCTAssertEqual(ll?.prefillAvgTokS ?? 0, 320.0, accuracy: 0.1)
+
+        let ollamaPs = Data(#"{"models":[{"name":"qwen3:32b","size_vram":21474836480,"context_length":32768}]}"#.utf8)
+        let ol = InferenceEngineClient.parseOllamaPs(ollamaPs)
+        XCTAssertEqual(ol?.model, "qwen3:32b")
+        XCTAssertEqual(ol?.vramGB ?? 0, 20.0, accuracy: 0.1)
+        XCTAssertEqual(ol?.ctxLabel, "32K")
+
+        let lms = Data(#"{"data":[{"id":"qwen-local","state":"loaded","loaded_context_length":65536}]}"#.utf8)
+        let lm = InferenceEngineClient.parseLMStudioModels(lms)
+        XCTAssertEqual(lm?.model, "qwen-local")
+        XCTAssertEqual(lm?.loaded, true)
+        XCTAssertEqual(lm?.ctxLabel, "64K")
+
+        let oai = Data(#"{"data":[{"id":"mlx-model","context_length":1048576}]}"#.utf8)
+        let oa = InferenceEngineClient.parseOpenAIModels(oai)
+        XCTAssertEqual(oa?.model, "mlx-model")
+        XCTAssertEqual(oa?.ctxLabel, "1M")
+    }
+}
