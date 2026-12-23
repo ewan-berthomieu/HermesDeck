@@ -38,37 +38,13 @@ struct DashboardView: View {
                         .padding(.bottom, 14)
 
                         ForEach(DeckTab.allCases) { tab in
-                            let selected = store.selectedTab == tab
-                            Button {
+                            SidebarTabButton(
+                                tab: tab,
+                                selected: store.selectedTab == tab,
+                                palette: palette
+                            ) {
                                 store.selectedTab = tab
-                            } label: {
-                                HStack(spacing: 9) {
-                                    Image(systemName: tab.icon)
-                                        .font(.system(size: 12.5, weight: .semibold))
-                                        .foregroundStyle(selected ? palette.accent : .secondary)
-                                        .frame(width: 18)
-                                    Text(tab.rawValue)
-                                        .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
-                                        .foregroundStyle(selected ? .primary : .secondary)
-                                        .lineLimit(1)
-                                    Spacer()
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 8)
-                                .background(
-                                    Group {
-                                        if selected {
-                                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                                .fill(palette.accentSoft)
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                                        .strokeBorder(palette.accent.opacity(0.24), lineWidth: 0.65)
-                                                )
-                                        }
-                                    }
-                                )
                             }
-                            .buttonStyle(.plain)
                         }
 
                         Spacer()
@@ -160,5 +136,55 @@ private struct SidebarStatusFooter: View {
                     .foregroundStyle(.tertiary)
             }
         }
+    }
+}
+
+private struct SidebarTabButton: View {
+    let tab: DeckTab
+    let selected: Bool
+    let palette: DeckPalette
+    let action: () -> Void
+
+    @State private var isHovering = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        let hoverFill = colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.045)
+
+        Button(action: action) {
+            HStack(spacing: 9) {
+                Image(systemName: tab.icon)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(selected ? palette.accent : .secondary)
+                    .frame(width: 18)
+                Text(tab.rawValue)
+                    .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(selected ? .primary : (isHovering ? Color.primary.opacity(0.88) : .secondary))
+                    .lineLimit(1)
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                Group {
+                    if selected {
+                        shape.fill(palette.accentSoft)
+                            .overlay(shape.strokeBorder(palette.accent.opacity(0.24), lineWidth: 0.65))
+                    } else if isHovering {
+                        shape.fill(hoverFill)
+                    } else {
+                        Color.clear
+                    }
+                }
+            )
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
+        .contentShape(shape)
+        .animation(.easeOut(duration: 0.12), value: isHovering)
+        .onHover { isHovering = $0 }
     }
 }

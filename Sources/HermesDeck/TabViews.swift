@@ -428,9 +428,13 @@ struct BrainTabView: View {
                                 store.brainQuery = ""
                                 store.brainSearchResults = []
                             } label: {
-                                Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.tertiary)
+                                    .padding(4)
+                                    .contentShape(Circle())
                             }
                             .buttonStyle(.plain)
+                            .contentShape(Circle())
                         }
                         Button("Chercher") { store.searchBrain() }
                             .buttonStyle(DeckGlassButtonStyle(variant: .primary, size: .compact, tint: palette.accent))
@@ -553,19 +557,42 @@ struct BrainTabView: View {
     }
 
     private func filterChip(_ id: String, _ title: String) -> some View {
-        let active = store.brainKindFilter == id
-        return Button {
+        FilterChipButton(
+            title: title,
+            active: store.brainKindFilter == id,
+            palette: palette
+        ) {
             store.brainKindFilter = id
             if isSearching { store.searchBrain() }
-        } label: {
+        }
+    }
+}
+
+private struct FilterChipButton: View {
+    let title: String
+    let active: Bool
+    let palette: DeckPalette
+    let action: () -> Void
+
+    @State private var isHovering = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let shape = Capsule()
+        let hoverTint: Color? = isHovering ? (colorScheme == .dark ? .white : .black) : nil
+        Button(action: action) {
             Text(title)
                 .font(.system(size: 11.5, weight: active ? .semibold : .medium))
-                .foregroundStyle(active ? .primary : .secondary)
+                .foregroundStyle(active ? .primary : (isHovering ? Color.primary.opacity(0.9) : .secondary))
                 .padding(.horizontal, 11)
                 .padding(.vertical, 5)
-                .deckGlassPill(tint: active ? palette.accent : nil)
+                .deckGlassPill(tint: active ? palette.accent : hoverTint)
+                .contentShape(shape)
         }
         .buttonStyle(.plain)
+        .contentShape(shape)
+        .animation(.easeOut(duration: 0.12), value: isHovering)
+        .onHover { isHovering = $0 }
     }
 }
 

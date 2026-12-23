@@ -436,7 +436,7 @@ private struct DeckGlassButtonBody: View {
             .font(.system(size: fontSize, weight: variant == .primary ? .semibold : .medium))
             .foregroundStyle(foregroundColor)
             .padding(.horizontal, horizontalPadding)
-            .frame(minWidth: variant == .icon ? height : nil, maxWidth: fullWidth ? .infinity : nil)
+            .frame(minWidth: (variant == .icon || variant == .subtle) ? height : nil, maxWidth: fullWidth ? .infinity : nil)
             .frame(height: height)
             .background(shape.fill(fillColor))
             .overlay(shape.strokeBorder(borderColor, lineWidth: variant == .primary ? 0.5 : 0.75))
@@ -447,6 +447,7 @@ private struct DeckGlassButtonBody: View {
             )
             .opacity(isEnabled ? 1.0 : 0.45)
             .scaleEffect(configuration.isPressed ? 0.985 : 1.0)
+            .contentShape(shape)
             .animation(.easeOut(duration: 0.12), value: isHovering)
             .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
             .onHover { isHovering = $0 }
@@ -507,12 +508,15 @@ struct DeckSegmentedControl<Value: Hashable>: View {
                 .foregroundStyle(textColor)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
+                .padding(.horizontal, 6)
                 .frame(maxWidth: .infinity)
                 .frame(height: compact ? 22 : 26)
                 .background(segmentBackground(selected: selected, hovered: hovered, shape: thumbShape))
                 .contentShape(thumbShape)
         }
         .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
+        .contentShape(thumbShape)
         .onHover { inside in
             hoveredValue = inside ? opt.value : (hoveredValue == opt.value ? nil : hoveredValue)
         }
@@ -638,6 +642,7 @@ struct GlassPillModifier: ViewModifier {
         content
             .background(shape.fill(bgColor))
             .overlay(shape.strokeBorder(borderColor, lineWidth: 0.5))
+            .contentShape(shape)
     }
 }
 
