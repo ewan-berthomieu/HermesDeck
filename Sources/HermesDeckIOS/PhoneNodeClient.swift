@@ -179,7 +179,7 @@ final class PhoneNodeClient: ObservableObject {
         let env = PhoneNodeEnvelope(type: "hello", status: status)
         guard let data = try? encoder.encode(env),
               let text = String(data: data, encoding: .utf8) else { return }
-        task.send(.string(text)) { _ in }
+        Task { try? await task.send(.string(text)) }
     }
 
     private func connectNow() {
@@ -206,27 +206,39 @@ final class PhoneNodeClient: ObservableObject {
                 guard let self, self.activeRunID == runID, let t = self.task else { return }
                 let ping = PhoneNodeEnvelope(type: "ping")
                 if let data = try? self.encoder.encode(ping), let str = String(data: data, encoding: .utf8) {
-                    t.send(.string(str)) { _ in }
+                    try? await t.send(.string(str))
                 }
             }
         }
     }
 
     private func receiveNext(wsTask: URLSessionWebSocketTask, runID: UUID) {
-        wsTask.receive { [weak self] result in
-            Task { @MainActor [weak self] in
+        Task { [weak self] in
+            while !Task.isCancelled {
+                let result = await Self.receiveWebSocketMessage(wsTask)
                 guard let self, self.activeRunID == runID else { return }
                 switch result {
                 case .success(let message):
                     if case .string(let text) = message {
                         await self.handleIncoming(text: text, wsTask: wsTask)
                     }
-                    self.receiveNext(wsTask: wsTask, runID: runID)
                 case .failure:
                     self.isConnected = false
                     self.scheduleReconnect(runID: runID)
+                    return
                 }
             }
+        }
+    }
+
+    nonisolated private static func receiveWebSocketMessage(
+        _ wsTask: URLSessionWebSocketTask
+    ) async -> Result<URLSessionWebSocketTask.Message, Error> {
+        do {
+            let msg = try await wsTask.receive()
+            return .success(msg)
+        } catch {
+            return .failure(error)
         }
     }
 
@@ -255,7 +267,7 @@ final class PhoneNodeClient: ObservableObject {
         )
         if let outData = try? encoder.encode(reply),
            let outStr = String(data: outData, encoding: .utf8) {
-            wsTask.send(.string(outStr)) { _ in }
+            try? await wsTask.send(.string(outStr))
         }
     }
 

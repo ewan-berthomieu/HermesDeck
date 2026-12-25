@@ -256,10 +256,26 @@ final class PhoneCapabilities: NSObject, ObservableObject, CLLocationManagerDele
             let matches = eventStore.calendars(for: .reminder).filter { $0.title.localizedCaseInsensitiveContains(name) }
             return matches.isEmpty ? nil : matches
         }
-        let pred = eventStore.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: calendars)
-        let jsonData: Data = await withCheckedContinuation { cont in
-            let fmt = ISO8601DateFormatter()
-            eventStore.fetchReminders(matching: pred) { found in
+        let matchingCalendarTitles = listName.flatMap { name in
+            eventStore.calendars(for: .reminder)
+                .filter { $0.title.localizedCaseInsensitiveContains(name) }
+                .map { $0.calendarIdentifier }
+        }
+        let jsonData = await Self.fetchIncompleteRemindersJSON(calendarIdentifiers: matchingCalendarTitles)
+        return PhoneNodeInvokeResponse(ok: true, resultJSON: String(data: jsonData, encoding: .utf8) ?? "{}")
+    }
+
+    nonisolated private static func fetchIncompleteRemindersJSON(calendarIdentifiers: [String]?) async -> Data {
+        let store = EKEventStore()
+        let calendars: [EKCalendar]? = calendarIdentifiers.flatMap { ids in
+            guard !ids.isEmpty else { return nil }
+            let found = store.calendars(for: .reminder).filter { ids.contains($0.calendarIdentifier) }
+            return found.isEmpty ? nil : found
+        }
+        let predicate = store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: calendars)
+        return await withCheckedContinuation { cont in
+            store.fetchReminders(matching: predicate) { found in
+                let fmt = ISO8601DateFormatter()
                 let mapped: [[String: Any]] = (found ?? []).prefix(50).map { r in
                     var dict: [String: Any] = [
                         "id": r.calendarItemIdentifier,
@@ -277,7 +293,6 @@ final class PhoneCapabilities: NSObject, ObservableObject, CLLocationManagerDele
                 cont.resume(returning: data)
             }
         }
-        return PhoneNodeInvokeResponse(ok: true, resultJSON: String(data: jsonData, encoding: .utf8) ?? "{}")
     }
 
     private func createReminder(args: [String: Any]) async -> PhoneNodeInvokeResponse {
@@ -314,10 +329,24 @@ final class PhoneCapabilities: NSObject, ObservableObject, CLLocationManagerDele
         guard !targetId.isEmpty || !targetTitle.isEmpty else {
             return PhoneNodeInvokeResponse(ok: false, error: "Fournissez id ou title.")
         }
-        let pred = eventStore.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: nil)
-        let result: (ok: Bool, id: String, title: String, error: String?) = await withCheckedContinuation { cont in
-            let store = self.eventStore
-            store.fetchReminders(matching: pred) { found in
+        let result = await Self.completeMatchingReminder(
+            targetId: targetId,
+            targetTitle: targetTitle
+        )
+        guard result.ok else {
+            return PhoneNodeInvokeResponse(ok: false, error: result.error ?? "Rappel introuvable.")
+        }
+        return jsonOK(["ok": true, "id": result.id, "title": result.title])
+    }
+
+    nonisolated private static func completeMatchingReminder(
+        targetId: String,
+        targetTitle: String
+    ) async -> (ok: Bool, id: String, title: String, error: String?) {
+        let store = EKEventStore()
+        let predicate = store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: nil)
+        return await withCheckedContinuation { cont in
+            store.fetchReminders(matching: predicate) { found in
                 guard let match = (found ?? []).first(where: {
                     (!targetId.isEmpty && $0.calendarItemIdentifier == targetId)
                         || (!targetTitle.isEmpty && ($0.title ?? "").localizedCaseInsensitiveContains(targetTitle))
@@ -334,10 +363,6 @@ final class PhoneCapabilities: NSObject, ObservableObject, CLLocationManagerDele
                 }
             }
         }
-        guard result.ok else {
-            return PhoneNodeInvokeResponse(ok: false, error: result.error ?? "Rappel introuvable.")
-        }
-        return jsonOK(["ok": true, "id": result.id, "title": result.title])
     }
 
     // MARK: - Location
@@ -455,10 +480,16 @@ final class PhoneCapabilities: NSObject, ObservableObject, CLLocationManagerDele
     func getTodayActivity() async -> (steps: Int, distanceMeters: Double, floorsAscended: Int)? {
         guard CMPedometer.isStepCountingAvailable() else { return nil }
         let startOfDay = Calendar.current.startOfDay(for: Date())
-        let now = Date()
-        let meter = pedometer
+        return await Self.queryPedometerToday(start: startOfDay, end: Date())
+    }
+
+    nonisolated private static func queryPedometerToday(
+        start: Date,
+        end: Date
+    ) async -> (steps: Int, distanceMeters: Double, floorsAscended: Int)? {
+        let meter = CMPedometer()
         return await withCheckedContinuation { cont in
-            meter.queryPedometerData(from: startOfDay, to: now) { data, _ in
+            meter.queryPedometerData(from: start, to: end) { data, _ in
                 guard let data else {
                     cont.resume(returning: nil)
                     return
@@ -484,6 +515,10 @@ final class PhoneCapabilities: NSObject, ObservableObject, CLLocationManagerDele
     }
 
     private func currentNetworkTransport() async -> String {
+        await Self.probeNetworkTransport()
+    }
+
+    nonisolated private static func probeNetworkTransport() async -> String {
         await withCheckedContinuation { cont in
             let monitor = NWPathMonitor()
             let queue = DispatchQueue(label: "com.hermesdeck.ios.netprobe")

@@ -38,11 +38,7 @@ final class VoiceController: ObservableObject {
                 self.errorMessage = "Autorisation Microphone refusée (Réglages → HermesDeck)."
                 return
             }
-            let speechStatus: SFSpeechRecognizerAuthorizationStatus = await withCheckedContinuation { cont in
-                SFSpeechRecognizer.requestAuthorization { status in
-                    cont.resume(returning: status)
-                }
-            }
+            let speechStatus = await Self.requestSpeechAuthorization()
             guard speechStatus == .authorized else {
                 self.errorMessage = "Autorisation dictée vocale refusée (Réglages → HermesDeck)."
                 return
@@ -77,9 +73,7 @@ final class VoiceController: ObservableObject {
         let inputNode = audioEngine.inputNode
         let format = inputNode.outputFormat(forBus: 0)
         inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-            req.append(buffer)
-        }
+        Self.installAudioTap(on: inputNode, format: format, request: req)
 
         audioEngine.prepare()
         do {
@@ -91,16 +85,46 @@ final class VoiceController: ObservableObject {
             return
         }
 
-        recognitionTask = recognizer.recognitionTask(with: req) { [weak self] result, error in
+        recognitionTask = Self.startRecognitionTask(recognizer: recognizer, request: req) { [weak self] text, finished in
             Task { @MainActor in
                 guard let self else { return }
-                if let result {
-                    self.transcript = result.bestTranscription.formattedString
+                if let text {
+                    self.transcript = text
                 }
-                if error != nil || (result?.isFinal == true) {
+                if finished {
                     self.stopRecording()
                 }
             }
+        }
+    }
+
+    nonisolated private static func requestSpeechAuthorization() async -> SFSpeechRecognizerAuthorizationStatus {
+        await withCheckedContinuation { cont in
+            SFSpeechRecognizer.requestAuthorization { status in
+                cont.resume(returning: status)
+            }
+        }
+    }
+
+    nonisolated private static func installAudioTap(
+        on inputNode: AVAudioInputNode,
+        format: AVAudioFormat,
+        request: SFSpeechAudioBufferRecognitionRequest
+    ) {
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+            request.append(buffer)
+        }
+    }
+
+    nonisolated private static func startRecognitionTask(
+        recognizer: SFSpeechRecognizer,
+        request: SFSpeechAudioBufferRecognitionRequest,
+        onUpdate: @escaping @Sendable (String?, Bool) -> Void
+    ) -> SFSpeechRecognitionTask {
+        recognizer.recognitionTask(with: request) { result, error in
+            let text = result?.bestTranscription.formattedString
+            let finished = (error != nil) || (result?.isFinal == true)
+            onUpdate(text, finished)
         }
     }
 
