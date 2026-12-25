@@ -385,6 +385,13 @@ public actor RemoteClient {
         return try decoder.decode(RemoteActionResponse.self, from: data)
     }
 
+    public func toggleCron(id: String, enabled: Bool) async throws -> RemoteActionResponse {
+        let body = try encoder.encode(CronToggleRequest(enabled: enabled))
+        let req = try makeRequest(path: "/api/crons/\(id)/toggle", method: "POST", body: body)
+        let data = try await performRaw(req)
+        return try decoder.decode(RemoteActionResponse.self, from: data)
+    }
+
     // MARK: Hermes Sessions & Agentic Runs
 
     public func listSessions(profile: String = "default", limit: Int = 50) async throws -> [HermesSessionDTO] {

@@ -22,8 +22,20 @@ struct ChatView: View {
                 IOSAmbientBackdrop()
 
                 VStack(spacing: 0) {
-                    if let error = chatVM.errorMessage {
-                        errorBanner(error)
+                    if let error = chatVM.errorMessage ?? voice.errorMessage {
+                        errorBanner(error) {
+                            chatVM.errorMessage = nil
+                            voice.errorMessage = nil
+                        }
+                    }
+
+                    if let toast = chatVM.toastMessage {
+                        Text(toast)
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .iosGlassPill(tint: IOSTheme.statusOK)
+                            .padding(.top, 6)
                     }
 
                     if let ap = chatVM.pendingApproval {
@@ -103,6 +115,7 @@ struct ChatView: View {
             }
             .task(id: connection.activeProfile) {
                 if connection.isPaired {
+                    chatVM.resetForProfileSwitch()
                     await chatVM.loadSessions()
                 }
             }
@@ -151,8 +164,13 @@ struct ChatView: View {
                         .padding(.top, 70)
                     } else {
                         ForEach(chatVM.messages) { msg in
-                            MessageBubbleView(message: msg, isStreaming: chatVM.isStreaming && msg.id == chatVM.messages.last?.id)
-                                .id(msg.id)
+                            MessageBubbleView(
+                                message: msg,
+                                isStreaming: chatVM.isStreaming && msg.id == chatVM.messages.last?.id,
+                                onSaveToBrain: { content in chatVM.saveMessageToBrain(content) },
+                                onCopied: { chatVM.showToast("Réponse copiée") }
+                            )
+                            .id(msg.id)
                         }
                     }
                 }
@@ -170,6 +188,16 @@ struct ChatView: View {
                     withAnimation(.easeOut(duration: 0.15)) {
                         proxy.scrollTo(last.id, anchor: .bottom)
                     }
+                }
+            }
+            .onChange(of: chatVM.messages.last?.reasoning.count) { _, _ in
+                if let last = chatVM.messages.last {
+                    proxy.scrollTo(last.id, anchor: .bottom)
+                }
+            }
+            .onChange(of: chatVM.messages.last?.toolCalls.count) { _, _ in
+                if let last = chatVM.messages.last {
+                    proxy.scrollTo(last.id, anchor: .bottom)
                 }
             }
             .onChange(of: chatVM.messages.count) { _, _ in
@@ -339,7 +367,7 @@ struct ChatView: View {
         .background(.clear)
     }
 
-    private func errorBanner(_ text: String) -> some View {
+    private func errorBanner(_ text: String, onDismiss: @escaping () -> Void) -> some View {
         HStack {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(IOSTheme.statusError)
@@ -347,7 +375,7 @@ struct ChatView: View {
                 .font(.caption)
                 .lineLimit(2)
             Spacer()
-            Button { chatVM.errorMessage = nil } label: {
+            Button(action: onDismiss) {
                 Image(systemName: "xmark")
                     .font(.caption)
             }
@@ -429,6 +457,8 @@ struct ChatView: View {
 struct MessageBubbleView: View {
     let message: HermesMessageDTO
     let isStreaming: Bool
+    var onSaveToBrain: ((String) -> Void)? = nil
+    var onCopied: (() -> Void)? = nil
     @State private var showThinking = false
 
     private var isUser: Bool { message.role == "user" }
@@ -491,6 +521,20 @@ struct MessageBubbleView: View {
                             .padding(.horizontal, 14)
                             .padding(.vertical, 10)
                             .iosGlassCard(cornerRadius: 18)
+                            .contextMenu {
+                                Button {
+                                    UIPasteboard.general.string = message.content
+                                    IOSHaptics.light()
+                                    onCopied?()
+                                } label: {
+                                    Label("Copier la réponse", systemImage: "doc.on.doc")
+                                }
+                                Button {
+                                    onSaveToBrain?(message.content)
+                                } label: {
+                                    Label("Sauver dans le Cerveau", systemImage: "brain.head.profile")
+                                }
+                            }
                     }
                 }
             }

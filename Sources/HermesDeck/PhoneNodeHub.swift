@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import HermesDeckCore
 import Network
@@ -31,9 +30,7 @@ final class PhoneNodeHub: @unchecked Sendable {
     // MARK: - RFC 6455 Handshake Helper
 
     static func computeAcceptKey(clientKey: String) -> String {
-        let magic = clientKey.trimmingCharacters(in: .whitespacesAndNewlines) + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-        let digest = Insecure.SHA1.hash(data: Data(magic.utf8))
-        return Data(digest).base64EncodedString()
+        WebSocketCodec.computeAcceptKey(clientKey: clientKey)
     }
 
     // MARK: - Status & Lifecycle
@@ -190,7 +187,7 @@ final class PhoneNodeHub: @unchecked Sendable {
         var buf = existing
         var shouldClose = false
 
-        while let parsed = Self.parseNextFrame(from: &buf) {
+        while let parsed = WebSocketCodec.parseNextFrame(from: &buf) {
             switch parsed.opcode {
             case 0x01: // text frame
                 handleTextFrame(parsed.payload, conn: conn, sessionID: sessionID)
@@ -279,79 +276,7 @@ final class PhoneNodeHub: @unchecked Sendable {
     }
 
     private func sendFrame(conn: NWConnection, opcode: UInt8, payload: Data) {
-        let frame = Self.encodeServerFrame(opcode: opcode, payload: payload)
+        let frame = WebSocketCodec.encodeServerFrame(opcode: opcode, payload: payload)
         conn.send(content: frame, completion: .contentProcessed { _ in })
-    }
-
-    /// Server -> Client RFC 6455 frame (unmasked per spec).
-    static func encodeServerFrame(opcode: UInt8, payload: Data) -> Data {
-        var out = Data()
-        out.append(0x80 | (opcode & 0x0F))
-        let len = payload.count
-        if len <= 125 {
-            out.append(UInt8(len))
-        } else if len <= 65535 {
-            out.append(126)
-            out.append(UInt8((len >> 8) & 0xFF))
-            out.append(UInt8(len & 0xFF))
-        } else {
-            out.append(127)
-            let len64 = UInt64(len)
-            for shift in stride(from: 56, through: 0, by: -8) {
-                out.append(UInt8((len64 >> shift) & 0xFF))
-            }
-        }
-        out.append(payload)
-        return out
-    }
-
-    /// Parses one complete RFC 6455 frame (handles masked client->server frames).
-    static func parseNextFrame(from buffer: inout Data) -> (opcode: UInt8, payload: Data)? {
-        let bytes = Array(buffer)
-        guard bytes.count >= 2 else { return nil }
-        let opcode = bytes[0] & 0x0F
-        let masked = (bytes[1] & 0x80) != 0
-        var length = UInt64(bytes[1] & 0x7F)
-        var offset = 2
-
-        if length == 126 {
-            guard bytes.count >= offset + 2 else { return nil }
-            length = (UInt64(bytes[offset]) << 8) | UInt64(bytes[offset + 1])
-            offset += 2
-        } else if length == 127 {
-            guard bytes.count >= offset + 8 else { return nil }
-            length = 0
-            for i in 0..<8 {
-                length = (length << 8) | UInt64(bytes[offset + i])
-            }
-            offset += 8
-        }
-
-        let maskOffset = offset
-        if masked {
-            guard bytes.count >= offset + 4 else { return nil }
-            offset += 4
-        }
-
-        guard length <= 4 * 1024 * 1024 else { return nil } // 4 MB safety cap
-        let total = offset + Int(length)
-        guard bytes.count >= total else { return nil }
-
-        var payload = Data(capacity: Int(length))
-        if masked {
-            let m0 = bytes[maskOffset]
-            let m1 = bytes[maskOffset + 1]
-            let m2 = bytes[maskOffset + 2]
-            let m3 = bytes[maskOffset + 3]
-            let mask = [m0, m1, m2, m3]
-            for i in 0..<Int(length) {
-                payload.append(bytes[offset + i] ^ mask[i & 3])
-            }
-        } else if length > 0 {
-            payload.append(contentsOf: bytes[offset..<total])
-        }
-
-        buffer = Data(bytes.dropFirst(total))
-        return (opcode: opcode, payload: payload)
     }
 }

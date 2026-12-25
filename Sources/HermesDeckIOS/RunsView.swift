@@ -32,10 +32,24 @@ struct RunsView: View {
                         }
                         .padding(16)
                     }
+                    .refreshable {
+                        await connection.checkHealth()
+                        await chatVM.loadSessions()
+                    }
                 }
             }
             .navigationTitle("Runs & Approbations")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        Task {
+                            await connection.checkHealth()
+                            await chatVM.loadSessions()
+                        }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     connectionBadge
                 }

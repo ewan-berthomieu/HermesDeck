@@ -167,6 +167,14 @@ public struct GpuShareRequest: Codable, Equatable, Sendable {
     }
 }
 
+public struct CronToggleRequest: Codable, Equatable, Sendable {
+    public var enabled: Bool
+
+    public init(enabled: Bool) {
+        self.enabled = enabled
+    }
+}
+
 public struct BrainMemoryCreateRequest: Codable, Equatable, Sendable {
     public var kind: String
     public var subject: String

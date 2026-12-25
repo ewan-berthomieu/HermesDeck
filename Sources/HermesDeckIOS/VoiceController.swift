@@ -31,15 +31,23 @@ final class VoiceController: ObservableObject {
         errorMessage = nil
         transcript = ""
 
-        SFSpeechRecognizer.requestAuthorization { [weak self] status in
-            Task { @MainActor in
-                guard let self else { return }
-                guard status == .authorized else {
-                    self.errorMessage = "Autorisation dictée vocale refusée."
-                    return
-                }
-                self.beginAudioCapture()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let micGranted = await AVAudioApplication.requestRecordPermission()
+            guard micGranted else {
+                self.errorMessage = "Autorisation Microphone refusée (Réglages → HermesDeck)."
+                return
             }
+            let speechStatus: SFSpeechRecognizerAuthorizationStatus = await withCheckedContinuation { cont in
+                SFSpeechRecognizer.requestAuthorization { status in
+                    cont.resume(returning: status)
+                }
+            }
+            guard speechStatus == .authorized else {
+                self.errorMessage = "Autorisation dictée vocale refusée (Réglages → HermesDeck)."
+                return
+            }
+            self.beginAudioCapture()
         }
     }
 
@@ -97,6 +105,7 @@ final class VoiceController: ObservableObject {
     }
 
     func stopRecording() {
+        let wasRunning = audioEngine.isRunning || request != nil
         if audioEngine.isRunning {
             audioEngine.stop()
             audioEngine.inputNode.removeTap(onBus: 0)
@@ -106,6 +115,9 @@ final class VoiceController: ObservableObject {
         request = nil
         recognitionTask = nil
         isRecording = false
+        if wasRunning {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 
     func speakIfEnabled(_ text: String) {

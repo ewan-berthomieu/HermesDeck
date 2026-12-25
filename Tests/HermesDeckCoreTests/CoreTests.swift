@@ -460,4 +460,50 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(db.stats().archived, 1)
         XCTAssertEqual(db.listMemories(limit: 10).first?.content, "Paris, 75001, France")
     }
+
+    func testWebSocketRFC6455Codec() {
+        // Official RFC 6455 Section 1.3 handshake vector
+        let accept = WebSocketCodec.computeAcceptKey(clientKey: "dGhlIHNhbXBsZSBub25jZQ==")
+        XCTAssertEqual(accept, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+
+        // Short masked client -> server frame + trailing bytes preserved
+        func makeMaskedFrame(text: String) -> Data {
+            let payload = Array(text.utf8)
+            let mask: [UInt8] = [0x37, 0xFA, 0x21, 0x3D]
+            var out = Data([0x81])
+            if payload.count <= 125 {
+                out.append(0x80 | UInt8(payload.count))
+            } else {
+                out.append(0x80 | 126)
+                out.append(UInt8((payload.count >> 8) & 0xFF))
+                out.append(UInt8(payload.count & 0xFF))
+            }
+            out.append(contentsOf: mask)
+            for (i, b) in payload.enumerated() {
+                out.append(b ^ mask[i & 3])
+            }
+            return out
+        }
+
+        var shortBuf = makeMaskedFrame(text: "Hello")
+        shortBuf.append(contentsOf: [0xDE, 0xAD])
+        let parsedShort = WebSocketCodec.parseNextFrame(from: &shortBuf)
+        XCTAssertEqual(parsedShort?.opcode, 0x01)
+        XCTAssertEqual(String(data: parsedShort?.payload ?? Data(), encoding: .utf8), "Hello")
+        XCTAssertEqual(shortBuf, Data([0xDE, 0xAD]))
+
+        // 16-bit extended masked frame (> 125 bytes)
+        let longText = String(repeating: "A", count: 300)
+        var longBuf = makeMaskedFrame(text: longText)
+        let parsedLong = WebSocketCodec.parseNextFrame(from: &longBuf)
+        XCTAssertEqual(parsedLong?.opcode, 0x01)
+        XCTAssertEqual(String(data: parsedLong?.payload ?? Data(), encoding: .utf8), longText)
+        XCTAssertTrue(longBuf.isEmpty)
+
+        // Server unmasked frame round-trip
+        var serverFrame = WebSocketCodec.encodeServerFrame(opcode: 0x01, payload: Data(longText.utf8))
+        let decodedServer = WebSocketCodec.parseNextFrame(from: &serverFrame)
+        XCTAssertEqual(decodedServer?.opcode, 0x01)
+        XCTAssertEqual(String(data: decodedServer?.payload ?? Data(), encoding: .utf8), longText)
+    }
 }

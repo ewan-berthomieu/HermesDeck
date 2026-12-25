@@ -187,11 +187,13 @@ final class PhoneNodeClient: ObservableObject {
         pingTask?.cancel()
         task?.cancel(with: .goingAway, reason: nil)
 
-        guard let wsURL = buildWebSocketURL(baseURL: currentURLString, token: currentToken) else { return }
+        guard let wsURL = buildWebSocketURL(baseURL: currentURLString) else { return }
         let runID = UUID()
         activeRunID = runID
 
-        let wsTask = URLSession.shared.webSocketTask(with: wsURL)
+        var req = URLRequest(url: wsURL)
+        req.setValue("Bearer \(currentToken)", forHTTPHeaderField: "Authorization")
+        let wsTask = URLSession.shared.webSocketTask(with: req)
         task = wsTask
         wsTask.resume()
         isConnected = true
@@ -268,14 +270,14 @@ final class PhoneNodeClient: ObservableObject {
         }
     }
 
-    private func buildWebSocketURL(baseURL: String, token: String) -> URL? {
+    private func buildWebSocketURL(baseURL: String) -> URL? {
         guard var comps = URLComponents(string: CompanionNetworkHelpers.normalizedBaseURL(baseURL)) else {
             return nil
         }
         let isHTTPS = (comps.scheme == "https")
         comps.scheme = isHTTPS ? "wss" : "ws"
         comps.path = "/ws/phone-node"
-        comps.queryItems = [URLQueryItem(name: "token", value: token)]
+        comps.queryItems = nil
         return comps.url
     }
 }

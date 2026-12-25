@@ -23,21 +23,26 @@ final class CompanionServer: @unchecked Sendable {
         let queryItems: [String: String]
         let headers: [String: String]
         let body: Data
+        let trailingBytes: Data
     }
 
     private let auth: CompanionAuth
     private let phoneNodeHub: PhoneNodeHub
     private weak var store: DeckStore?
     private let queue = DispatchQueue(label: "ai.hermes.deck.companion", qos: .userInitiated, attributes: .concurrent)
+    private let monitorQueue = DispatchQueue(label: "ai.hermes.deck.companion.netmon", qos: .utility)
     private let stateLock = NSLock()
     private var listeners: [NWListener] = []
     private var boundHosts: [String] = []
     private var reachableURLs: [String] = []
+    private var configuredBindHost: String = "auto"
     private var currentPort: Int = 8742
     private var primaryURL: String = "http://127.0.0.1:8742"
     private var isVPNPrimary: Bool = false
     private var activeConnections: Int = 0
     private var isRunning: Bool = false
+    private var pathMonitor: NWPathMonitor?
+    private var rebindWorkItem: DispatchWorkItem?
 
     private let proxySession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
@@ -70,7 +75,17 @@ final class CompanionServer: @unchecked Sendable {
     // MARK: - Lifecycle
 
     func start(bindHost: String, port: Int) {
-        stop()
+        stop(stopMonitor: true)
+        stateLock.lock()
+        configuredBindHost = bindHost
+        currentPort = (1024...65535).contains(port) ? port : 8742
+        stateLock.unlock()
+
+        bindListeners(bindHost: bindHost, port: currentPort)
+        startPathMonitor()
+    }
+
+    private func bindListeners(bindHost: String, port: Int) {
         let safePort = (1024...65535).contains(port) ? port : 8742
         let detectedList = CompanionAuth.detectAllReachableHosts(configuredBindHost: bindHost)
 
@@ -81,6 +96,13 @@ final class CompanionServer: @unchecked Sendable {
         }
 
         _ = auth.loadOrCreateToken()
+
+        // Cancel existing listeners first without tearing down the path monitor
+        stateLock.lock()
+        let oldListeners = listeners
+        listeners.removeAll()
+        stateLock.unlock()
+        for l in oldListeners { l.cancel() }
 
         var startedListeners: [NWListener] = []
         var succeededHosts: [String] = []
@@ -129,16 +151,54 @@ final class CompanionServer: @unchecked Sendable {
         emitStatus()
     }
 
-    func stop() {
+    private func startPathMonitor() {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] _ in
+            guard let self else { return }
+            self.stateLock.lock()
+            self.rebindWorkItem?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                let (running, bindHost, port, currentHosts) = self.stateLock.withLock {
+                    (self.isRunning, self.configuredBindHost, self.currentPort, Set(self.boundHosts))
+                }
+                guard running else { return }
+                var expected = Set(["127.0.0.1"])
+                for entry in CompanionAuth.detectAllReachableHosts(configuredBindHost: bindHost) {
+                    expected.insert(entry.host)
+                }
+                if expected != currentHosts {
+                    self.bindListeners(bindHost: bindHost, port: port)
+                }
+            }
+            self.rebindWorkItem = work
+            self.stateLock.unlock()
+            self.monitorQueue.asyncAfter(deadline: .now() + 2.0, execute: work)
+        }
+        stateLock.lock()
+        pathMonitor = monitor
+        stateLock.unlock()
+        monitor.start(queue: monitorQueue)
+    }
+
+    func stop(stopMonitor: Bool = true) {
         phoneNodeHub.disconnectAll()
         stateLock.lock()
         let toCancel = listeners
+        let monitor = stopMonitor ? pathMonitor : nil
+        let pendingWork = stopMonitor ? rebindWorkItem : nil
         listeners.removeAll()
         boundHosts.removeAll()
         reachableURLs.removeAll()
         isRunning = false
+        if stopMonitor {
+            pathMonitor = nil
+            rebindWorkItem = nil
+        }
         stateLock.unlock()
 
+        pendingWork?.cancel()
+        monitor?.cancel()
         for listener in toCancel {
             listener.cancel()
         }
@@ -190,8 +250,16 @@ final class CompanionServer: @unchecked Sendable {
                 break
             }
         }
+        let headerReceived = AtomicFlag()
+        let timeoutWork = DispatchWorkItem {
+            if !headerReceived.get() {
+                conn.cancel()
+                release()
+            }
+        }
+        queue.asyncAfter(deadline: .now() + 15.0, execute: timeoutWork)
         conn.start(queue: queue)
-        receiveHTTPRequest(conn: conn, buffer: Data(), expectedBodyLength: nil, headerEnd: nil, release: release)
+        receiveHTTPRequest(conn: conn, buffer: Data(), expectedBodyLength: nil, headerEnd: nil, completed: headerReceived, timeoutWork: timeoutWork, release: release)
     }
 
     private static let maxRequestBytes = 24 * 1024 * 1024 // 24 MB (allows base64 vision images)
@@ -202,15 +270,25 @@ final class CompanionServer: @unchecked Sendable {
         buffer existing: Data,
         expectedBodyLength: Int?,
         headerEnd: Int?,
+        completed: AtomicFlag,
+        timeoutWork: DispatchWorkItem,
         release: @escaping @Sendable () -> Void
     ) {
         conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] chunk, _, isComplete, error in
-            guard let self else { conn.cancel(); release(); return }
+            guard let self else {
+                timeoutWork.cancel()
+                conn.cancel()
+                release()
+                return
+            }
+            if completed.get() { return }
             var buf = existing
             if let chunk, !chunk.isEmpty {
                 buf.append(chunk)
             }
             if buf.count > Self.maxRequestBytes {
+                completed.set()
+                timeoutWork.cancel()
                 self.sendJSON(conn: conn, status: 413, message: "Payload too large", release: release)
                 return
             }
@@ -235,6 +313,8 @@ final class CompanionServer: @unchecked Sendable {
                     }
                     contentLen = max(0, len)
                 } else {
+                    completed.set()
+                    timeoutWork.cancel()
                     self.sendJSON(conn: conn, status: 400, message: "Invalid headers", release: release)
                     return
                 }
@@ -243,6 +323,8 @@ final class CompanionServer: @unchecked Sendable {
             if let hEnd, let contentLen {
                 let totalNeeded = hEnd + contentLen
                 if buf.count >= totalNeeded {
+                    completed.set()
+                    timeoutWork.cancel()
                     guard let req = Self.parseRequest(from: buf, headerEnd: hEnd, contentLength: contentLen) else {
                         self.sendJSON(conn: conn, status: 400, message: "Malformed HTTP request", release: release)
                         return
@@ -255,12 +337,14 @@ final class CompanionServer: @unchecked Sendable {
             }
 
             if isComplete || error != nil {
+                completed.set()
+                timeoutWork.cancel()
                 conn.cancel()
                 release()
                 return
             }
 
-            self.receiveHTTPRequest(conn: conn, buffer: buf, expectedBodyLength: contentLen, headerEnd: hEnd, release: release)
+            self.receiveHTTPRequest(conn: conn, buffer: buf, expectedBodyLength: contentLen, headerEnd: hEnd, completed: completed, timeoutWork: timeoutWork, release: release)
         }
     }
 
@@ -293,6 +377,7 @@ final class CompanionServer: @unchecked Sendable {
 
         let bodyEnd = min(buf.count, headerEnd + contentLength)
         let body = contentLength > 0 ? buf.subdata(in: headerEnd..<bodyEnd) : Data()
+        let trailing = buf.count > bodyEnd ? buf.subdata(in: bodyEnd..<buf.count) : Data()
 
         return HTTPRequest(
             method: method,
@@ -301,7 +386,8 @@ final class CompanionServer: @unchecked Sendable {
             query: query,
             queryItems: queryItems,
             headers: headers,
-            body: body
+            body: body,
+            trailingBytes: trailing
         )
     }
 
@@ -313,7 +399,7 @@ final class CompanionServer: @unchecked Sendable {
             let payload: [String: Any] = [
                 "ok": true,
                 "hostName": CompanionAuth.hostDisplayName(),
-                "version": "2.5.0",
+                "version": "2.6.0",
             ]
             sendJSONObject(conn: conn, status: 200, object: payload, release: release)
             return
@@ -358,8 +444,8 @@ final class CompanionServer: @unchecked Sendable {
                 + "Upgrade: websocket\r\n"
                 + "Connection: Upgrade\r\n"
                 + "Sec-WebSocket-Accept: \(acceptKey)\r\n\r\n"
-            await sendChunkAsync(conn: conn, data: Data(upgradeResp.utf8))
-            phoneNodeHub.accept(conn: conn, release: release)
+            _ = await sendChunkAsync(conn: conn, data: Data(upgradeResp.utf8))
+            phoneNodeHub.accept(conn: conn, initialTrailingBytes: req.trailingBytes, release: release)
             return
         }
 
@@ -532,19 +618,30 @@ final class CompanionServer: @unchecked Sendable {
                 return
             }
             let summary = lines.joined(separator: " · ")
-            let id = await MainActor.run { () -> Int64? in
-                let r = store.brainDB.remember(
-                    content: summary,
-                    kind: "fact",
+            let outcome = await MainActor.run { () -> BrainDatabase.UpsertOutcome in
+                let r = store.brainDB.upsertContextMemory(
                     subject: "Santé iPhone \(dateLabel)",
+                    kind: "fact",
+                    content: summary,
                     tags: "iphone,healthkit",
                     importance: 5,
                     source: "iphone_health"
                 )
-                store.refreshAll(force: true)
+                if case .unchanged = r {} else {
+                    store.refreshAll(force: true)
+                }
                 return r
             }
-            sendEncodable(conn: conn, status: 201, value: RemoteActionResponse(ok: id != nil, message: id != nil ? "Santé synchronisée (#\(id!))" : "Erreur SQLite"), release: release)
+            switch outcome {
+            case .inserted(let id):
+                sendEncodable(conn: conn, status: 201, value: RemoteActionResponse(ok: true, message: "Santé synchronisée (#\(id))"), release: release)
+            case .updated(let id):
+                sendEncodable(conn: conn, status: 200, value: RemoteActionResponse(ok: true, message: "Santé mise à jour (#\(id))"), release: release)
+            case .unchanged:
+                sendEncodable(conn: conn, status: 200, value: RemoteActionResponse(ok: true, message: "Santé inchangée"), release: release)
+            case .failed:
+                sendEncodable(conn: conn, status: 500, value: RemoteActionResponse(ok: false, message: "Erreur SQLite"), release: release)
+            }
 
         case ("POST", "/api/share"):
             guard let body = try? decoder.decode(ShareInboxRequest.self, from: req.body) else {
@@ -595,6 +692,22 @@ final class CompanionServer: @unchecked Sendable {
                 }
                 await MainActor.run { store.runCronNow(job) }
                 sendEncodable(conn: conn, status: 200, value: RemoteActionResponse(ok: true, message: "Cron \(job.name) lancé"), release: release)
+                return
+            }
+            if req.method == "POST", req.path.hasPrefix("/api/crons/"), req.path.hasSuffix("/toggle") {
+                let stripped = String(req.path.dropFirst("/api/crons/".count).dropLast("/toggle".count))
+                guard let body = try? decoder.decode(CronToggleRequest.self, from: req.body) else {
+                    sendJSON(conn: conn, status: 400, message: "Invalid toggle payload", release: release)
+                    return
+                }
+                let job = await MainActor.run { store.cronJobs.first(where: { $0.id == stripped }) }
+                guard let job else {
+                    sendJSON(conn: conn, status: 404, message: "Cron introuvable", release: release)
+                    return
+                }
+                await MainActor.run { store.toggleCronEnabled(job, enabled: body.enabled) }
+                let label = body.enabled ? "activé" : "en pause"
+                sendEncodable(conn: conn, status: 200, value: RemoteActionResponse(ok: true, message: "Cron \(job.name) \(label)"), release: release)
                 return
             }
             sendJSON(conn: conn, status: 404, message: "Route not found", release: release)
@@ -713,7 +826,9 @@ final class CompanionServer: @unchecked Sendable {
                 + "Cache-Control: no-cache\r\n"
                 + "Connection: close\r\n"
                 + "X-Accel-Buffering: no\r\n\r\n"
-            await sendChunkAsync(conn: conn, data: Data(head.utf8))
+            if !(await sendChunkAsync(conn: conn, data: Data(head.utf8))) {
+                clientDisconnected.set()
+            }
 
             var parser = SSEParser()
             var lineBytes: [UInt8] = []
@@ -745,20 +860,26 @@ final class CompanionServer: @unchecked Sendable {
                     }
                     // Flush every line immediately (zero buffering over WireGuard!)
                     if !outBuffer.isEmpty {
-                        await sendChunkAsync(conn: conn, data: outBuffer)
+                        if !(await sendChunkAsync(conn: conn, data: outBuffer)) {
+                            clientDisconnected.set()
+                        }
                         outBuffer.removeAll(keepingCapacity: true)
                     }
                 } else {
                     lineBytes.append(b)
                     if outBuffer.count >= 1024 {
-                        await sendChunkAsync(conn: conn, data: outBuffer)
+                        if !(await sendChunkAsync(conn: conn, data: outBuffer)) {
+                            clientDisconnected.set()
+                        }
                         outBuffer.removeAll(keepingCapacity: true)
                     }
                 }
             }
 
             if !outBuffer.isEmpty && !clientDisconnected.get() {
-                await sendChunkAsync(conn: conn, data: outBuffer)
+                if !(await sendChunkAsync(conn: conn, data: outBuffer)) {
+                    clientDisconnected.set()
+                }
             }
             if !clientDisconnected.get() {
                 conn.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
@@ -777,10 +898,10 @@ final class CompanionServer: @unchecked Sendable {
         }
     }
 
-    private func sendChunkAsync(conn: NWConnection, data: Data) async {
+    private func sendChunkAsync(conn: NWConnection, data: Data) async -> Bool {
         await withCheckedContinuation { continuation in
-            conn.send(content: data, completion: .contentProcessed { _ in
-                continuation.resume()
+            conn.send(content: data, completion: .contentProcessed { error in
+                continuation.resume(returning: error == nil)
             })
         }
     }

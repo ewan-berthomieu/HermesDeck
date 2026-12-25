@@ -12,6 +12,7 @@ struct BrainCronsView: View {
     @State private var query = ""
     @State private var selectedKind = "all"
     @State private var showAddSheet = false
+    @State private var selectedMemory: BrainMemoryDTO?
     @State private var ingesting = false
     @State private var toast: String?
     @State private var errorMsg: String?
@@ -81,6 +82,20 @@ struct BrainCronsView: View {
             .sheet(isPresented: $showAddSheet) {
                 AddMemorySheet { req in
                     Task { await addMemory(req) }
+                }
+            }
+            .sheet(item: $selectedMemory) { mem in
+                MemoryDetailSheet(memory: mem) {
+                    Task { await archiveMemory(mem.id) }
+                } onCopied: {
+                    showToast("Souvenir copié")
+                }
+            }
+            .task(id: query) {
+                guard connection.isPaired else { return }
+                try? await Task.sleep(for: .milliseconds(300))
+                if !Task.isCancelled {
+                    await loadMemories()
                 }
             }
             .task(id: connection.isPaired) {
@@ -170,26 +185,36 @@ struct BrainCronsView: View {
 
                 Section("Souvenirs") {
                     ForEach(memories) { mem in
-                        VStack(alignment: .leading, spacing: 5) {
-                            HStack {
-                                Text(mem.kind)
-                                    .font(.caption2.weight(.semibold))
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .iosGlassPill(tint: IOSTheme.accent)
-                                if !mem.subject.isEmpty {
-                                    Text(mem.subject)
-                                        .font(.subheadline.weight(.semibold))
-                                        .lineLimit(1)
+                        Button {
+                            selectedMemory = mem
+                        } label: {
+                            VStack(alignment: .leading, spacing: 5) {
+                                HStack {
+                                    Text(mem.kind)
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .iosGlassPill(tint: IOSTheme.accent)
+                                    if !mem.subject.isEmpty {
+                                        Text(mem.subject)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
                                 }
-                                Spacer()
+                                Text(mem.content)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(4)
+                                    .multilineTextAlignment(.leading)
                             }
-                            Text(mem.content)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(4)
+                            .padding(.vertical, 4)
                         }
-                        .padding(.vertical, 4)
+                        .buttonStyle(.plain)
                         .swipeActions {
                             Button(role: .destructive) {
                                 Task { await archiveMemory(mem.id) }
@@ -230,6 +255,16 @@ struct BrainCronsView: View {
                     }
                     Spacer()
                     Button {
+                        Task { await toggleCron(cron) }
+                    } label: {
+                        Image(systemName: cron.enabled ? "pause.fill" : "play.circle")
+                            .font(.caption.weight(.semibold))
+                            .padding(9)
+                    }
+                    .iosGlassPill(tint: cron.enabled ? IOSTheme.statusWarn : IOSTheme.statusOK)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(cron.enabled ? "Mettre en pause" : "Activer")
+                    Button {
                         Task { await runCron(cron.id) }
                     } label: {
                         Image(systemName: "play.fill")
@@ -238,6 +273,7 @@ struct BrainCronsView: View {
                     }
                     .iosGlassPill(tint: IOSTheme.accent)
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Exécuter maintenant")
                 }
                 .padding(.vertical, 4)
             }
@@ -337,11 +373,108 @@ struct BrainCronsView: View {
         }
     }
 
+    private func toggleCron(_ cron: CronJobDTO) async {
+        guard let client = connection.client else { return }
+        do {
+            let res = try await client.toggleCron(id: cron.id, enabled: !cron.enabled)
+            showToast(res.message)
+            IOSHaptics.light()
+            try? await Task.sleep(for: .milliseconds(400))
+            await loadCrons()
+        } catch {
+            errorMsg = error.localizedDescription
+            IOSHaptics.error()
+        }
+    }
+
     private func showToast(_ text: String) {
         toast = text
         Task {
             try? await Task.sleep(for: .seconds(2.8))
             if toast == text { toast = nil }
+        }
+    }
+}
+
+private struct MemoryDetailSheet: View {
+    let memory: BrainMemoryDTO
+    var onArchive: () -> Void
+    var onCopied: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 8) {
+                        Text(memory.kind)
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .iosGlassPill(tint: IOSTheme.accent)
+                        Text("Importance \(memory.importance)/10")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    if !memory.subject.isEmpty {
+                        Text(memory.subject)
+                            .font(.title3.weight(.bold))
+                            .textSelection(.enabled)
+                    }
+                    Text(memory.content)
+                        .font(.body)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                        .iosGlassCard(cornerRadius: 16)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        if !memory.tags.isEmpty {
+                            Label(memory.tags, systemImage: "tag")
+                        }
+                        if !memory.source.isEmpty {
+                            Label("Source : \(memory.source)", systemImage: "link")
+                        }
+                        if !memory.createdAt.isEmpty {
+                            Label(memory.createdAt, systemImage: "clock")
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                    HStack(spacing: 10) {
+                        Button {
+                            UIPasteboard.general.string = memory.content
+                            IOSHaptics.light()
+                            onCopied()
+                        } label: {
+                            Label("Copier", systemImage: "doc.on.doc")
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                        }
+                        .iosGlassCard(cornerRadius: 14, tint: IOSTheme.accent)
+
+                        Button(role: .destructive) {
+                            onArchive()
+                            dismiss()
+                        } label: {
+                            Label("Archiver", systemImage: "archivebox")
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                        }
+                        .iosGlassCard(cornerRadius: 14, tint: IOSTheme.statusError)
+                    }
+                }
+                .padding(18)
+            }
+            .navigationTitle("Souvenir #\(memory.id)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Fermer") { dismiss() }
+                }
+            }
         }
     }
 }

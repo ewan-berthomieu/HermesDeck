@@ -18,12 +18,58 @@ final class ChatViewModel: ObservableObject {
     @Published var pendingApproval: HermesApprovalDTO?
     @Published var commentary: String = ""
     @Published var errorMessage: String?
+    @Published var toastMessage: String?
 
     private var streamTask: Task<Void, Never>?
     private weak var connection: ConnectionManager?
+    private let runsStorageKey = "hd_recent_runs"
+
+    init() {
+        loadPersistedRuns()
+    }
 
     func bind(connection: ConnectionManager) {
         self.connection = connection
+    }
+
+    func resetForProfileSwitch() {
+        streamTask?.cancel()
+        isStreaming = false
+        activeRunId = nil
+        activeSession = nil
+        messages = []
+        pendingApproval = nil
+        commentary = ""
+    }
+
+    func saveMessageToBrain(_ content: String) {
+        let cleaned = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, let client = connection?.client else { return }
+        let title = activeSession?.title ?? "Note Hermes"
+        Task {
+            do {
+                let res = try await client.addBrainMemory(BrainMemoryCreateRequest(
+                    kind: "fact",
+                    subject: String(title.prefix(60)),
+                    content: String(cleaned.prefix(2000)),
+                    tags: "iphone,chat",
+                    importance: 6
+                ))
+                showToast(res.message)
+                IOSHaptics.success()
+            } catch {
+                errorMessage = error.localizedDescription
+                IOSHaptics.error()
+            }
+        }
+    }
+
+    func showToast(_ msg: String) {
+        toastMessage = msg
+        Task {
+            try? await Task.sleep(for: .seconds(2.4))
+            if toastMessage == msg { toastMessage = nil }
+        }
     }
 
     // MARK: - Sessions
@@ -333,8 +379,9 @@ final class ChatViewModel: ObservableObject {
             runs[idx] = run
         } else {
             runs.insert(run, at: 0)
-            if runs.count > 40 { runs.removeLast(runs.count - 40) }
+            if runs.count > 20 { runs.removeLast(runs.count - 20) }
         }
+        persistRuns()
     }
 
     private func updateRunStatus(_ runId: String, status: String, approval: HermesApprovalDTO? = nil, lastEvent: String) {
@@ -345,6 +392,28 @@ final class ChatViewModel: ObservableObject {
                 runs[idx].pendingApproval = nil
             } else if let approval {
                 runs[idx].pendingApproval = approval
+            }
+            persistRuns()
+        }
+    }
+
+    private func persistRuns() {
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        if let data = try? enc.encode(Array(runs.prefix(20))) {
+            UserDefaults.standard.set(data, forKey: runsStorageKey)
+        }
+    }
+
+    private func loadPersistedRuns() {
+        guard let data = UserDefaults.standard.data(forKey: runsStorageKey) else { return }
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        if let list = try? dec.decode([HermesRunDTO].self, from: data) {
+            runs = list.map { run in
+                var copy = run
+                if copy.status == "running" { copy.status = "interrupted" }
+                return copy
             }
         }
     }
