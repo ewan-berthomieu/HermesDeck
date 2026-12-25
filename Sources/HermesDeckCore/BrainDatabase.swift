@@ -111,6 +111,25 @@ public final class BrainDatabase: @unchecked Sendable {
                 UNIQUE(src, rel, dst)
             );
             """,
+            """
+            CREATE TABLE IF NOT EXISTS agent_notifications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                subtitle TEXT NOT NULL DEFAULT '',
+                message TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'general',
+                source TEXT NOT NULL DEFAULT 'mac-notify',
+                session_id TEXT DEFAULT NULL,
+                run_id TEXT DEFAULT NULL,
+                status TEXT NOT NULL DEFAULT 'unread',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_agent_notifications_status_created
+            ON agent_notifications(status, created_at DESC);
+            """,
         ]
         for sql in statements {
             sqlite3_exec(conn, sql, nil, nil, nil)
@@ -562,5 +581,228 @@ public final class BrainDatabase: @unchecked Sendable {
         sqlite3_bind_text(s, 3, dTrim, -1, sqliteTransient)
         sqlite3_bind_double(s, 4, now)
         return sqlite3_step(s) == SQLITE_DONE
+    }
+
+    // MARK: - Proactive Agent Notifications Inbox
+
+    private func decodeNotificationRow(_ stmt: OpaquePointer) -> AgentNotificationDTO {
+        let id = Int(sqlite3_column_int64(stmt, 0))
+        let title = columnString(stmt, index: 1)
+        let subtitle = columnString(stmt, index: 2)
+        let message = columnString(stmt, index: 3)
+        let category = columnString(stmt, index: 4)
+        let source = columnString(stmt, index: 5)
+        let sessionIdRaw = sqlite3_column_type(stmt, 6) == SQLITE_NULL ? nil : columnString(stmt, index: 6)
+        let runIdRaw = sqlite3_column_type(stmt, 7) == SQLITE_NULL ? nil : columnString(stmt, index: 7)
+        let status = columnString(stmt, index: 8)
+        let createdAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 9))
+        let updatedAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 10))
+        return AgentNotificationDTO(
+            id: id,
+            title: title,
+            subtitle: subtitle,
+            message: message,
+            category: category,
+            source: source,
+            sessionId: (sessionIdRaw?.isEmpty == false) ? sessionIdRaw : nil,
+            runId: (runIdRaw?.isEmpty == false) ? runIdRaw : nil,
+            status: status,
+            createdAt: createdAt,
+            updatedAt: updatedAt
+        )
+    }
+
+    public func createNotification(
+        title: String,
+        subtitle: String = "",
+        message: String,
+        category: String? = nil,
+        source: String = "mac-notify",
+        sessionId: String? = nil,
+        runId: String? = nil
+    ) -> AgentNotificationDTO? {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSub = subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanMsg = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty || !cleanMsg.isEmpty else { return nil }
+        let finalTitle = cleanTitle.isEmpty ? "Hermes" : cleanTitle
+        let finalMsg = cleanMsg.isEmpty ? cleanTitle : cleanMsg
+        let catTrim = (category ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalCategory = catTrim.isEmpty
+            ? AgentNotificationDTO.inferCategory(title: finalTitle, subtitle: cleanSub, message: finalMsg)
+            : catTrim
+        let finalSource = source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "mac-notify" : source
+        let now = Date().timeIntervalSince1970
+
+        lock.lock()
+        defer { lock.unlock() }
+        guard let conn = openConnection() else { return nil }
+        defer { sqlite3_close(conn) }
+
+        let sql = """
+        INSERT INTO agent_notifications
+            (title, subtitle, message, category, source, session_id, run_id, status, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'unread', ?, ?);
+        """
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(conn, sql, -1, &stmt, nil) == SQLITE_OK, let s = stmt else { return nil }
+        sqlite3_bind_text(s, 1, finalTitle, -1, sqliteTransient)
+        sqlite3_bind_text(s, 2, cleanSub, -1, sqliteTransient)
+        sqlite3_bind_text(s, 3, finalMsg, -1, sqliteTransient)
+        sqlite3_bind_text(s, 4, finalCategory, -1, sqliteTransient)
+        sqlite3_bind_text(s, 5, finalSource, -1, sqliteTransient)
+        if let sid = sessionId, !sid.isEmpty {
+            sqlite3_bind_text(s, 6, sid, -1, sqliteTransient)
+        } else {
+            sqlite3_bind_null(s, 6)
+        }
+        if let rid = runId, !rid.isEmpty {
+            sqlite3_bind_text(s, 7, rid, -1, sqliteTransient)
+        } else {
+            sqlite3_bind_null(s, 7)
+        }
+        sqlite3_bind_double(s, 8, now)
+        sqlite3_bind_double(s, 9, now)
+        guard sqlite3_step(s) == SQLITE_DONE else { return nil }
+        let newId = Int(sqlite3_last_insert_rowid(conn))
+        let nowDate = Date(timeIntervalSince1970: now)
+        return AgentNotificationDTO(
+            id: newId,
+            title: finalTitle,
+            subtitle: cleanSub,
+            message: finalMsg,
+            category: finalCategory,
+            source: finalSource,
+            sessionId: (sessionId?.isEmpty == false) ? sessionId : nil,
+            runId: (runId?.isEmpty == false) ? runId : nil,
+            status: "unread",
+            createdAt: nowDate,
+            updatedAt: nowDate
+        )
+    }
+
+    public func listNotifications(includeArchived: Bool = false, limit: Int = 60, afterId: Int? = nil) -> [AgentNotificationDTO] {
+        let clampedLimit = max(1, min(limit, 200))
+        lock.lock()
+        defer { lock.unlock() }
+        guard let conn = openConnection() else { return [] }
+        defer { sqlite3_close(conn) }
+
+        var clauses: [String] = []
+        if !includeArchived {
+            clauses.append("status != 'archived'")
+        }
+        if afterId != nil {
+            clauses.append("id > ?")
+        }
+        let whereSQL = clauses.isEmpty ? "" : "WHERE " + clauses.joined(separator: " AND ")
+        let sql = """
+        SELECT id, title, subtitle, message, category, source, session_id, run_id, status, created_at, updated_at
+        FROM agent_notifications
+        \(whereSQL)
+        ORDER BY id DESC
+        LIMIT ?;
+        """
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(conn, sql, -1, &stmt, nil) == SQLITE_OK, let s = stmt else { return [] }
+        var bindIdx: Int32 = 1
+        if let afterId {
+            sqlite3_bind_int64(s, bindIdx, Int64(afterId))
+            bindIdx += 1
+        }
+        sqlite3_bind_int64(s, bindIdx, Int64(clampedLimit))
+
+        var rows: [AgentNotificationDTO] = []
+        while sqlite3_step(s) == SQLITE_ROW {
+            rows.append(decodeNotificationRow(s))
+        }
+        return rows
+    }
+
+    public func notificationById(_ id: Int) -> AgentNotificationDTO? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let conn = openConnection() else { return nil }
+        defer { sqlite3_close(conn) }
+        return fetchNotificationUnlocked(conn: conn, id: id)
+    }
+
+    private func fetchNotificationUnlocked(conn: OpaquePointer, id: Int) -> AgentNotificationDTO? {
+        let sql = """
+        SELECT id, title, subtitle, message, category, source, session_id, run_id, status, created_at, updated_at
+        FROM agent_notifications
+        WHERE id = ?
+        LIMIT 1;
+        """
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(conn, sql, -1, &stmt, nil) == SQLITE_OK, let s = stmt else { return nil }
+        sqlite3_bind_int64(s, 1, Int64(id))
+        guard sqlite3_step(s) == SQLITE_ROW else { return nil }
+        return decodeNotificationRow(s)
+    }
+
+    public func updateNotification(id: Int, status: String?, sessionId: String?) -> AgentNotificationDTO? {
+        let allowedStatuses: Set<String> = ["unread", "read", "replied", "archived"]
+        let now = Date().timeIntervalSince1970
+        lock.lock()
+        defer { lock.unlock() }
+        guard let conn = openConnection() else { return nil }
+        defer { sqlite3_close(conn) }
+
+        guard var existing = fetchNotificationUnlocked(conn: conn, id: id) else { return nil }
+        let newStatus = (status.flatMap { allowedStatuses.contains($0) ? $0 : nil }) ?? existing.status
+        let newSessionId = sessionId ?? existing.sessionId
+
+        let sql = "UPDATE agent_notifications SET status = ?, session_id = ?, updated_at = ? WHERE id = ?;"
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(conn, sql, -1, &stmt, nil) == SQLITE_OK, let s = stmt else { return nil }
+        sqlite3_bind_text(s, 1, newStatus, -1, sqliteTransient)
+        if let sid = newSessionId, !sid.isEmpty {
+            sqlite3_bind_text(s, 2, sid, -1, sqliteTransient)
+        } else {
+            sqlite3_bind_null(s, 2)
+        }
+        sqlite3_bind_double(s, 3, now)
+        sqlite3_bind_int64(s, 4, Int64(id))
+        guard sqlite3_step(s) == SQLITE_DONE else { return nil }
+        existing.status = newStatus
+        existing.sessionId = (newSessionId?.isEmpty == false) ? newSessionId : nil
+        existing.updatedAt = Date(timeIntervalSince1970: now)
+        return existing
+    }
+
+    @discardableResult
+    public func markAllNotificationsRead() -> Int {
+        let now = Date().timeIntervalSince1970
+        lock.lock()
+        defer { lock.unlock() }
+        guard let conn = openConnection() else { return 0 }
+        defer { sqlite3_close(conn) }
+
+        let sql = "UPDATE agent_notifications SET status = 'read', updated_at = ? WHERE status = 'unread';"
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(conn, sql, -1, &stmt, nil) == SQLITE_OK, let s = stmt else { return 0 }
+        sqlite3_bind_double(s, 1, now)
+        guard sqlite3_step(s) == SQLITE_DONE else { return 0 }
+        return Int(sqlite3_changes(conn))
+    }
+
+    public func unreadNotificationsCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let conn = openConnection() else { return 0 }
+        defer { sqlite3_close(conn) }
+
+        let sql = "SELECT COUNT(*) FROM agent_notifications WHERE status = 'unread';"
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(conn, sql, -1, &stmt, nil) == SQLITE_OK, let s = stmt else { return 0 }
+        guard sqlite3_step(s) == SQLITE_ROW else { return 0 }
+        return Int(sqlite3_column_int64(s, 0))
     }
 }

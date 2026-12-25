@@ -16,20 +16,25 @@ final class ChatViewModel: ObservableObject {
     @Published var isStreaming: Bool = false
     @Published var activeRunId: String?
     @Published var pendingApproval: HermesApprovalDTO?
+    @Published var pendingReplyContext: AgentNotificationDTO?
     @Published var commentary: String = ""
     @Published var errorMessage: String?
     @Published var toastMessage: String?
 
     private var streamTask: Task<Void, Never>?
     private weak var connection: ConnectionManager?
+    private weak var inbox: NotificationInboxManager?
     private let runsStorageKey = "hd_recent_runs"
 
     init() {
         loadPersistedRuns()
     }
 
-    func bind(connection: ConnectionManager) {
+    func bind(connection: ConnectionManager, inbox: NotificationInboxManager? = nil) {
         self.connection = connection
+        if let inbox {
+            self.inbox = inbox
+        }
     }
 
     func resetForProfileSwitch() {
@@ -143,12 +148,166 @@ final class ChatViewModel: ObservableObject {
         }
     }
 
+    func openNotificationForReply(_ notif: AgentNotificationDTO) {
+        if let sid = notif.sessionId, !sid.isEmpty {
+            pendingReplyContext = nil
+            Task { await openSessionById(sid) }
+        } else {
+            activeSession = nil
+            messages = []
+            pendingApproval = nil
+            commentary = ""
+            pendingReplyContext = notif
+        }
+        if let conn = connection {
+            inbox?.markRead(notif, using: conn)
+        }
+    }
+
+    func replyToNotification(_ notif: AgentNotificationDTO, userText: String, voice: VoiceController? = nil) {
+        let cleaned = userText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, let conn = connection, let client = conn.client else { return }
+
+        pendingReplyContext = nil
+        draftText = ""
+        errorMessage = nil
+        commentary = ""
+        let promptToSend = (notif.sessionId == nil) ? notif.makeReplyPrompt(userReply: cleaned) : cleaned
+        let userDisplayText = cleaned
+
+        streamTask?.cancel()
+        isStreaming = true
+        IOSHaptics.light()
+
+        streamTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let targetSessionId: String
+                if let existingId = notif.sessionId, !existingId.isEmpty {
+                    await self.openSessionById(existingId)
+                    targetSessionId = existingId
+                } else {
+                    let title = "☤ \(String(notif.title.prefix(36)))"
+                    let created = try await client.createSession(title: title, profile: conn.activeProfile)
+                    self.sessions.insert(created, at: 0)
+                    self.activeSession = created
+                    self.messages = []
+                    targetSessionId = created.id
+                    self.inbox?.linkSession(notificationId: notif.id, sessionId: created.id, status: "replied", using: conn)
+                }
+
+                self.messages.append(HermesMessageDTO(role: "user", content: userDisplayText))
+                let assistantId = UUID().uuidString
+                self.messages.append(HermesMessageDTO(id: assistantId, role: "assistant", content: ""))
+
+                let runId = try await client.startRun(
+                    sessionId: targetSessionId,
+                    input: promptToSend,
+                    imageDataURL: nil,
+                    reasoningEffort: self.reasoningEffort,
+                    profile: conn.activeProfile
+                )
+                self.activeRunId = runId
+                self.upsertRun(HermesRunDTO(
+                    runId: runId,
+                    sessionId: targetSessionId,
+                    status: "running",
+                    model: "",
+                    profile: conn.activeProfile,
+                    lastEvent: "run.started",
+                    startedAt: Date()
+                ))
+
+                let stream = await client.streamRunEvents(runId: runId, profile: conn.activeProfile)
+                for try await event in stream {
+                    self.handleEvent(event, assistantId: assistantId, runId: runId, voice: voice)
+                }
+                self.finishStreaming(runId: runId, status: "completed")
+            } catch {
+                if !Task.isCancelled {
+                    self.errorMessage = error.localizedDescription
+                    self.isStreaming = false
+                    IOSHaptics.error()
+                }
+            }
+        }
+    }
+
+    func deepDiveNotification(_ notif: AgentNotificationDTO) {
+        guard let conn = connection, let client = conn.client else { return }
+        pendingReplyContext = nil
+        draftText = ""
+        errorMessage = nil
+        commentary = ""
+
+        streamTask?.cancel()
+        isStreaming = true
+        IOSHaptics.light()
+
+        streamTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let targetSessionId: String
+                if let existingId = notif.sessionId, !existingId.isEmpty {
+                    await self.openSessionById(existingId)
+                    targetSessionId = existingId
+                } else {
+                    let title = "☤ \(String(notif.title.prefix(36)))"
+                    let created = try await client.createSession(title: title, profile: conn.activeProfile)
+                    self.sessions.insert(created, at: 0)
+                    self.activeSession = created
+                    self.messages = []
+                    targetSessionId = created.id
+                    self.inbox?.linkSession(notificationId: notif.id, sessionId: created.id, status: "replied", using: conn)
+                }
+
+                self.messages.append(HermesMessageDTO(role: "user", content: "Approfondis : \(notif.title)"))
+                let assistantId = UUID().uuidString
+                self.messages.append(HermesMessageDTO(id: assistantId, role: "assistant", content: ""))
+
+                let runId = try await client.startRun(
+                    sessionId: targetSessionId,
+                    input: notif.makeDeepDivePrompt(),
+                    imageDataURL: nil,
+                    reasoningEffort: self.reasoningEffort,
+                    profile: conn.activeProfile
+                )
+                self.activeRunId = runId
+                self.upsertRun(HermesRunDTO(
+                    runId: runId,
+                    sessionId: targetSessionId,
+                    status: "running",
+                    model: "",
+                    profile: conn.activeProfile,
+                    lastEvent: "run.started",
+                    startedAt: Date()
+                ))
+
+                let stream = await client.streamRunEvents(runId: runId, profile: conn.activeProfile)
+                for try await event in stream {
+                    self.handleEvent(event, assistantId: assistantId, runId: runId, voice: nil)
+                }
+                self.finishStreaming(runId: runId, status: "completed")
+            } catch {
+                if !Task.isCancelled {
+                    self.errorMessage = error.localizedDescription
+                    self.isStreaming = false
+                    IOSHaptics.error()
+                }
+            }
+        }
+    }
+
     // MARK: - Send & Stream Durable Run
 
     func sendMessage(voice: VoiceController? = nil) {
         let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let img = attachedImage
         guard !text.isEmpty || img != nil else { return }
+        if img == nil, let replyCtx = pendingReplyContext {
+            replyToNotification(replyCtx, userText: text, voice: voice)
+            return
+        }
         guard let conn = connection, let client = conn.client else { return }
 
         draftText = ""

@@ -479,6 +479,158 @@ public enum HermesRunEventDTO: Equatable, Sendable {
     case unknown(type: String, raw: String)
 }
 
+// MARK: - Proactive Agent Notifications & Inbox (100% Local, Zero HA)
+
+public struct AgentNotificationDTO: Codable, Identifiable, Equatable, Sendable {
+    public var id: Int
+    public var title: String
+    public var subtitle: String
+    public var message: String
+    public var category: String // bourse, mail, homelab, security, briefing, wishlist, imessage, run, general
+    public var source: String   // mac-notify, companion, cron, manual
+    public var sessionId: String?
+    public var runId: String?
+    public var status: String   // unread, read, replied, archived
+    public var createdAt: Date
+    public var updatedAt: Date
+
+    public init(
+        id: Int,
+        title: String,
+        subtitle: String = "",
+        message: String,
+        category: String = "general",
+        source: String = "mac-notify",
+        sessionId: String? = nil,
+        runId: String? = nil,
+        status: String = "unread",
+        createdAt: Date = Date(),
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.message = message
+        self.category = category
+        self.source = source
+        self.sessionId = sessionId
+        self.runId = runId
+        self.status = status
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    public var isUnread: Bool { status == "unread" }
+    public var isArchived: Bool { status == "archived" }
+
+    public static func inferCategory(title: String, subtitle: String = "", message: String = "") -> String {
+        let blob = "\(title) \(subtitle) \(message)".lowercased()
+        if blob.contains("bourse") || blob.contains("stock") || blob.contains("ticker") || blob.contains("portefeuille") || blob.contains("intraday") {
+            return "bourse"
+        }
+        if blob.contains("cve") || blob.contains("sécurité") || blob.contains("securite") || blob.contains("vulnérab") || blob.contains("vulnerab") {
+            return "security"
+        }
+        if blob.contains("homelab") || blob.contains("proxmox") || blob.contains("opnsense") || blob.contains("truenas") || blob.contains("docker") || blob.contains("vm110") || blob.contains("pve") {
+            return "homelab"
+        }
+        if blob.contains("mail") || blob.contains("outlook") || blob.contains("facture") || blob.contains("brouillon") {
+            return "mail"
+        }
+        if blob.contains("briefing") || blob.contains("réveil") || blob.contains("reveil") || blob.contains("météo") || blob.contains("meteo") {
+            return "briefing"
+        }
+        if blob.contains("wishlist") || blob.contains("bonne offre") || blob.contains("promo") || blob.contains("amazon") {
+            return "wishlist"
+        }
+        if blob.contains("imessage") || blob.contains("sms") || blob.contains("message") {
+            return "imessage"
+        }
+        if blob.contains("approbation") || blob.contains("tâche terminée") || blob.contains("erreur run") || blob.contains("run ") {
+            return "run"
+        }
+        return "general"
+    }
+
+    public func makeReplyPrompt(userReply: String) -> String {
+        var lines: [String] = [
+            "[Contexte alerte proactive HermesDeck #\(id) — \(category)]",
+            "Titre : \(title)",
+        ]
+        if !subtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lines.append("Sous-titre : \(subtitle)")
+        }
+        lines.append("Message initial : \(message)")
+        lines.append("")
+        lines.append("Ma réponse / question : \(userReply)")
+        return lines.joined(separator: "\n")
+    }
+
+    public func makeDeepDivePrompt() -> String {
+        var lines: [String] = [
+            "[Contexte alerte proactive HermesDeck #\(id) — \(category)]",
+            "Titre : \(title)",
+        ]
+        if !subtitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lines.append("Sous-titre : \(subtitle)")
+        }
+        lines.append("Message initial : \(message)")
+        lines.append("")
+        lines.append("Approfondis cette alerte : vérifie les faits utiles (outils/cerveau si pertinent), résume l'impact concret et propose la meilleure prochaine action.")
+        return lines.joined(separator: "\n")
+    }
+}
+
+public struct AgentNotificationCreateRequest: Codable, Equatable, Sendable {
+    public var title: String
+    public var subtitle: String
+    public var message: String
+    public var category: String?
+    public var source: String?
+    public var sessionId: String?
+    public var runId: String?
+
+    public init(
+        title: String,
+        subtitle: String = "",
+        message: String,
+        category: String? = nil,
+        source: String? = "mac-notify",
+        sessionId: String? = nil,
+        runId: String? = nil
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.message = message
+        self.category = category
+        self.source = source
+        self.sessionId = sessionId
+        self.runId = runId
+    }
+}
+
+public struct AgentNotificationCreateResponse: Codable, Equatable, Sendable {
+    public var ok: Bool
+    public var notification: AgentNotificationDTO
+    public var deliveredLive: Bool
+
+    public init(ok: Bool, notification: AgentNotificationDTO, deliveredLive: Bool) {
+        self.ok = ok
+        self.notification = notification
+        self.deliveredLive = deliveredLive
+    }
+}
+
+public struct AgentNotificationUpdateRequest: Codable, Equatable, Sendable {
+    public var status: String?
+    public var sessionId: String?
+
+    public init(status: String? = nil, sessionId: String? = nil) {
+        self.status = status
+        self.sessionId = sessionId
+    }
+}
+
 // MARK: - Network Helpers (VPN auto-detect, pure Foundation + Darwin)
 
 public enum CompanionNetworkHelpers {

@@ -61,6 +61,37 @@ struct ChatView: View {
                         .padding(.vertical, 6)
                     }
 
+                    if let ctx = chatVM.pendingReplyContext {
+                        HStack(spacing: 10) {
+                            Image(systemName: "arrowshape.turn.up.left.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(IOSTheme.accent)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(ctx.title)
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                                Text(ctx.message)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Button {
+                                chatVM.pendingReplyContext = nil
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .iosGlassCard(cornerRadius: 14)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 6)
+                    }
+
                     composerArea
                 }
             }

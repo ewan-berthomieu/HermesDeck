@@ -134,6 +134,18 @@ final class PhoneNodeHub: @unchecked Sendable {
         if let updated { onStatusChange?(updated) }
     }
 
+    // MARK: - Proactive Notification Broadcast (Mac -> iPhone WebSocket)
+
+    @discardableResult
+    func broadcastNotification(_ notification: AgentNotificationDTO) -> Bool {
+        let targetConn = lock.withLock { activeConnection }
+        guard let conn = targetConn else { return false }
+        let envelope = PhoneNodeEnvelope(type: "notification", notification: notification)
+        guard let payload = try? encoder.encode(envelope) else { return false }
+        sendFrame(conn: conn, opcode: 0x01, payload: payload)
+        return true
+    }
+
     // MARK: - Tool Invocation (Mac MCP -> iPhone WebSocket)
 
     func invoke(tool: String, argumentsJSON: String, timeout: TimeInterval = 25) async -> PhoneNodeInvokeResponse {

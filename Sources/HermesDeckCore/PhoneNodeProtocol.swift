@@ -57,7 +57,7 @@ public struct PhoneNodeInvokeResponse: Codable, Equatable, Sendable {
 }
 
 public struct PhoneNodeEnvelope: Codable, Equatable, Sendable {
-    public var type: String // "hello", "ping", "pong", "command", "result"
+    public var type: String // "hello", "ping", "pong", "command", "result", "notification"
     public var requestId: String?
     public var tool: String?
     public var argumentsJSON: String?
@@ -65,6 +65,7 @@ public struct PhoneNodeEnvelope: Codable, Equatable, Sendable {
     public var resultJSON: String?
     public var error: String?
     public var status: PhoneNodeStatusDTO?
+    public var notification: AgentNotificationDTO?
 
     public init(
         type: String,
@@ -74,7 +75,8 @@ public struct PhoneNodeEnvelope: Codable, Equatable, Sendable {
         ok: Bool? = nil,
         resultJSON: String? = nil,
         error: String? = nil,
-        status: PhoneNodeStatusDTO? = nil
+        status: PhoneNodeStatusDTO? = nil,
+        notification: AgentNotificationDTO? = nil
     ) {
         self.type = type
         self.requestId = requestId
@@ -84,6 +86,7 @@ public struct PhoneNodeEnvelope: Codable, Equatable, Sendable {
         self.resultJSON = resultJSON
         self.error = error
         self.status = status
+        self.notification = notification
     }
 }
 

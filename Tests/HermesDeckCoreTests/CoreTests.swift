@@ -506,4 +506,62 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(decodedServer?.opcode, 0x01)
         XCTAssertEqual(String(data: decodedServer?.payload ?? Data(), encoding: .utf8), longText)
     }
+
+    func testAgentNotificationsCRUDCategoryAndEnvelope() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let db = BrainDatabase(dbPath: tmpDir.appendingPathComponent("brain.db").path)
+        db.ensureSchema()
+
+        // Category inference
+        XCTAssertEqual(AgentNotificationDTO.inferCategory(title: "Alerte Bourse", message: "NVDA +4%"), "bourse")
+        XCTAssertEqual(AgentNotificationDTO.inferCategory(title: "Alerte CVE Homelab", message: "CVSS 9.8"), "security")
+        XCTAssertEqual(AgentNotificationDTO.inferCategory(title: "Briefing Matinal", message: "Météo 12°C"), "briefing")
+        XCTAssertEqual(AgentNotificationDTO.inferCategory(title: "Outlook", message: "Nouveau mail important"), "mail")
+
+        // Create & list
+        let n1 = try XCTUnwrap(db.createNotification(title: "Alerte Bourse", subtitle: "Intraday", message: "NVDA +5%"))
+        let n2 = try XCTUnwrap(db.createNotification(title: "Homelab", subtitle: "PVE", message: "Conteneur redémarré"))
+        XCTAssertEqual(n1.category, "bourse")
+        XCTAssertEqual(n2.category, "homelab")
+        XCTAssertEqual(db.unreadNotificationsCount(), 2)
+
+        let all = db.listNotifications()
+        XCTAssertEqual(all.map(\.id), [n2.id, n1.id])
+
+        // afterId filtering
+        let newer = db.listNotifications(afterId: n1.id)
+        XCTAssertEqual(newer.map(\.id), [n2.id])
+
+        // Update status + link session
+        let linked = try XCTUnwrap(db.updateNotification(id: n1.id, status: "replied", sessionId: "sess_123"))
+        XCTAssertEqual(linked.status, "replied")
+        XCTAssertEqual(linked.sessionId, "sess_123")
+        XCTAssertEqual(db.unreadNotificationsCount(), 1)
+
+        // Mark all read
+        XCTAssertEqual(db.markAllNotificationsRead(), 1)
+        XCTAssertEqual(db.unreadNotificationsCount(), 0)
+
+        // Archive excluded by default
+        _ = db.updateNotification(id: n2.id, status: "archived", sessionId: nil)
+        XCTAssertEqual(db.listNotifications().map(\.id), [n1.id])
+        XCTAssertEqual(db.listNotifications(includeArchived: true).count, 2)
+
+        // Prompts
+        XCTAssertTrue(n1.makeReplyPrompt(userReply: "Achète ?").contains("NVDA +5%"))
+        XCTAssertTrue(n1.makeReplyPrompt(userReply: "Achète ?").contains("Achète ?"))
+        XCTAssertTrue(n1.makeDeepDivePrompt().contains("Approfondis"))
+
+        // WebSocket envelope round-trip
+        let env = PhoneNodeEnvelope(type: "notification", notification: linked)
+        let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
+        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
+        let decoded = try dec.decode(PhoneNodeEnvelope.self, from: try enc.encode(env))
+        XCTAssertEqual(decoded.type, "notification")
+        XCTAssertEqual(decoded.notification?.id, n1.id)
+        XCTAssertEqual(decoded.notification?.sessionId, "sess_123")
+    }
 }

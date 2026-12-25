@@ -51,6 +51,7 @@ final class PhoneNodeClient: ObservableObject {
     }
 
     let capabilities: PhoneCapabilities
+    var onNotificationReceived: ((AgentNotificationDTO) -> Void)?
     private var task: URLSessionWebSocketTask?
     private var reconnectTask: Task<Void, Never>?
     private var pingTask: Task<Void, Never>?
@@ -245,6 +246,12 @@ final class PhoneNodeClient: ObservableObject {
     private func handleIncoming(text: String, wsTask: URLSessionWebSocketTask) async {
         guard let data = text.data(using: .utf8),
               let env = try? decoder.decode(PhoneNodeEnvelope.self, from: data) else { return }
+
+        if env.type == "notification", let notification = env.notification {
+            onNotificationReceived?(notification)
+            return
+        }
+
         guard env.type == "command", let requestId = env.requestId, let tool = env.tool else { return }
 
         let response = await capabilities.execute(tool: tool, argumentsJSON: env.argumentsJSON ?? "{}")

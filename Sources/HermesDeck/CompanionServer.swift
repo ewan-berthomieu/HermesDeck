@@ -596,6 +596,48 @@ final class CompanionServer: @unchecked Sendable {
             let crons = await MainActor.run { store.cronJobs.map { CronJobDTO(from: $0) } }
             sendEncodable(conn: conn, status: 200, value: crons, release: release)
 
+        case ("GET", "/api/notifications"):
+            let params = req.queryItems
+            let includeArchived = params["include_archived"] == "1" || params["include_archived"]?.lowercased() == "true"
+            let limit = min(max(Int(params["limit"] ?? "60") ?? 60, 1), 200)
+            let afterId = params["after_id"].flatMap { Int($0) }
+            let rows = await MainActor.run {
+                store.brainDB.listNotifications(includeArchived: includeArchived, limit: limit, afterId: afterId)
+            }
+            sendEncodable(conn: conn, status: 200, value: rows, release: release)
+
+        case ("POST", "/api/notifications"):
+            guard let body = try? decoder.decode(AgentNotificationCreateRequest.self, from: req.body) else {
+                sendJSON(conn: conn, status: 400, message: "Invalid notification payload", release: release)
+                return
+            }
+            let created = await MainActor.run {
+                store.brainDB.createNotification(
+                    title: body.title,
+                    subtitle: body.subtitle,
+                    message: body.message,
+                    category: body.category,
+                    source: body.source ?? "mac-notify",
+                    sessionId: body.sessionId,
+                    runId: body.runId
+                )
+            }
+            guard let created else {
+                sendJSON(conn: conn, status: 400, message: "Empty notification payload", release: release)
+                return
+            }
+            let deliveredLive = phoneNodeHub.broadcastNotification(created)
+            sendEncodable(
+                conn: conn,
+                status: 201,
+                value: AgentNotificationCreateResponse(ok: true, notification: created, deliveredLive: deliveredLive),
+                release: release
+            )
+
+        case ("POST", "/api/notifications/read-all"):
+            let count = await MainActor.run { store.brainDB.markAllNotificationsRead() }
+            sendEncodable(conn: conn, status: 200, value: RemoteActionResponse(ok: true, message: "\(count) notification(s) marquée(s) comme lue(s)"), release: release)
+
         case ("GET", "/api/phone/status"):
             sendEncodable(conn: conn, status: 200, value: phoneNodeHub.currentStatus(), release: release)
 
@@ -676,6 +718,23 @@ final class CompanionServer: @unchecked Sendable {
             sendEncodable(conn: conn, status: 201, value: RemoteActionResponse(ok: id != nil, message: id != nil ? "Partagé (#\(id!))" : "Erreur"), release: release)
 
         default:
+            if (req.method == "PATCH" || req.method == "POST"), req.path.hasPrefix("/api/notifications/") {
+                let idStr = String(req.path.dropFirst("/api/notifications/".count))
+                guard let id = Int(idStr),
+                      let body = try? decoder.decode(AgentNotificationUpdateRequest.self, from: req.body) else {
+                    sendJSON(conn: conn, status: 400, message: "Invalid notification update payload", release: release)
+                    return
+                }
+                let updated = await MainActor.run {
+                    store.brainDB.updateNotification(id: id, status: body.status, sessionId: body.sessionId)
+                }
+                guard let updated else {
+                    sendJSON(conn: conn, status: 404, message: "Notification introuvable", release: release)
+                    return
+                }
+                sendEncodable(conn: conn, status: 200, value: updated, release: release)
+                return
+            }
             if req.method == "DELETE", req.path.hasPrefix("/api/brain/memories/") {
                 let idStr = String(req.path.dropFirst("/api/brain/memories/".count))
                 guard let id = Int(idStr) else {
@@ -913,7 +972,7 @@ final class CompanionServer: @unchecked Sendable {
         }
     }
 
-    // MARK: - Non-blocking Home Assistant iPhone Push Hook
+    // MARK: - Local Proactive Notification Hook (100% Zero Home Assistant)
 
     private func handlePushHook(frame: SSEFrame, runIdFallback: String?, elapsed: TimeInterval, disconnected: Bool) {
         let phoneActiveInForeground = phoneNodeHub.currentStatus().connected
@@ -924,32 +983,50 @@ final class CompanionServer: @unchecked Sendable {
             let rid = ap.runId.isEmpty ? (runIdFallback ?? "") : ap.runId
             let sub = rid.isEmpty ? "Approbation" : "hermesdeck://run/\(rid)"
             let body = ap.command.isEmpty ? (ap.description.isEmpty ? "Action agent en attente" : ap.description) : ap.command
-            fireMacNotify(title: "HermesDeck — Approbation requise", message: String(body.prefix(160)), subtitle: sub)
+            emitLocalNotification(title: "HermesDeck — Approbation requise", message: String(body.prefix(160)), subtitle: sub, runId: rid.isEmpty ? nil : rid)
 
         case .runCompleted:
             guard disconnected && !phoneActiveInForeground && elapsed >= 10.0 else { return }
             let rid = runIdFallback ?? ""
             let sub = rid.isEmpty ? "Tâche terminée" : "hermesdeck://run/\(rid)"
-            fireMacNotify(title: "HermesDeck — Tâche terminée", message: "Votre agent a terminé sa réponse.", subtitle: sub)
+            emitLocalNotification(title: "HermesDeck — Tâche terminée", message: "Votre agent a terminé sa réponse.", subtitle: sub, runId: rid.isEmpty ? nil : rid)
 
         case .runFailed(let msg):
             guard disconnected && !phoneActiveInForeground && elapsed >= 10.0 else { return }
             let rid = runIdFallback ?? ""
             let sub = rid.isEmpty ? "Erreur" : "hermesdeck://run/\(rid)"
-            fireMacNotify(title: "HermesDeck — Erreur run", message: String(msg.prefix(160)), subtitle: sub)
+            emitLocalNotification(title: "HermesDeck — Erreur run", message: String(msg.prefix(160)), subtitle: sub, runId: rid.isEmpty ? nil : rid)
 
         default:
             break
         }
     }
 
-    private func fireMacNotify(title: String, message: String, subtitle: String) {
+    private func emitLocalNotification(title: String, message: String, subtitle: String, runId: String?) {
+        let storeRef = store
+        let hubRef = phoneNodeHub
+        Task { @MainActor in
+            if let created = storeRef?.brainDB.createNotification(
+                title: title,
+                subtitle: subtitle,
+                message: message,
+                category: "run",
+                source: "companion",
+                runId: runId
+            ) {
+                hubRef.broadcastNotification(created)
+            }
+        }
+        fireMacNotifyLocalOnly(title: title, message: message, subtitle: subtitle)
+    }
+
+    private func fireMacNotifyLocalOnly(title: String, message: String, subtitle: String) {
         let bin = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/mac-notify").path
         guard FileManager.default.isExecutableFile(atPath: bin) else { return }
         DispatchQueue.global(qos: .utility).async {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: bin)
-            p.arguments = [title, message, subtitle]
+            p.arguments = ["--local-only", title, message, subtitle]
             p.standardOutput = FileHandle.nullDevice
             p.standardError = FileHandle.nullDevice
             try? p.run()

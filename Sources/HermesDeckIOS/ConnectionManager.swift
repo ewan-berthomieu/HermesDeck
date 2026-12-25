@@ -204,6 +204,15 @@ final class ConnectionManager: ObservableObject {
         }
     }
 
+    nonisolated static func loadStoredCredentials() -> (baseURL: String, fallbackURLs: [String], token: String)? {
+        guard let url = KeychainStore.load(key: Keys.baseURL), !url.isEmpty,
+              let token = KeychainStore.load(key: Keys.token), !token.isEmpty else {
+            return nil
+        }
+        let fallbacks = decodeURLList(KeychainStore.load(key: Keys.fallbackURLs))
+        return (baseURL: url, fallbackURLs: fallbacks, token: token)
+    }
+
     nonisolated static func encodeURLList(_ urls: [String]) -> String {
         guard let data = try? JSONEncoder().encode(urls),
               let str = String(data: data, encoding: .utf8) else { return "[]" }

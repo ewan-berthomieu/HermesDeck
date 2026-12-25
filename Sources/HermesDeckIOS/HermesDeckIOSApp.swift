@@ -1,49 +1,136 @@
+import BackgroundTasks
 import SwiftUI
+import UIKit
+
+final class HermesAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        BGTaskScheduler.shared.register(
+            forTaskWithIdentifier: NotificationInboxManager.refreshTaskIdentifier,
+            using: nil
+        ) { task in
+            guard let refreshTask = task as? BGAppRefreshTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            NotificationInboxManager.handleBackgroundRefreshTask(refreshTask)
+        }
+        return true
+    }
+}
 
 @main
 struct HermesDeckIOSApp: App {
+    @UIApplicationDelegateAdaptor(HermesAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var connection = ConnectionManager()
     @StateObject private var chatVM = ChatViewModel()
     @StateObject private var voice = VoiceController()
     @StateObject private var phoneNode = PhoneNodeClient(capabilities: PhoneCapabilities())
+    @StateObject private var inbox = NotificationInboxManager()
     @State private var selectedTab = 0
 
     var body: some Scene {
         WindowGroup {
-            TabView(selection: $selectedTab) {
-                ChatView(chatVM: chatVM, connection: connection, voice: voice)
-                    .tabItem {
-                        Label("Agent", systemImage: "sparkles")
-                    }
-                    .tag(0)
+            ZStack(alignment: .top) {
+                TabView(selection: $selectedTab) {
+                    ChatView(chatVM: chatVM, connection: connection, voice: voice)
+                        .tabItem {
+                            Label("Agent", systemImage: "sparkles")
+                        }
+                        .tag(0)
 
-                RunsView(chatVM: chatVM, connection: connection) {
+                    RunsView(chatVM: chatVM, connection: connection, inbox: inbox) {
+                        selectedTab = 0
+                    }
+                    .tabItem {
+                        Label("Activité", systemImage: "bell.badge")
+                    }
+                    .badge(inbox.unreadCount + (chatVM.pendingApproval != nil ? 1 : 0))
+                    .tag(1)
+
+                    MacDeckView(connection: connection, phoneNode: phoneNode)
+                        .tabItem {
+                            Label("Mac Deck", systemImage: "desktopcomputer")
+                        }
+                        .tag(2)
+
+                    BrainCronsView(connection: connection, phoneNode: phoneNode)
+                        .tabItem {
+                            Label("Cerveau", systemImage: "brain.head.profile")
+                        }
+                        .tag(3)
+                }
+                .tint(IOSTheme.accent)
+
+                if let banner = inbox.activeBanner {
+                    Button {
+                        inbox.dismissBanner()
+                        chatVM.openNotificationForReply(banner)
+                        selectedTab = 0
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "bell.badge.fill")
+                                .foregroundStyle(IOSTheme.accent)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(banner.title)
+                                    .font(.caption.weight(.bold))
+                                    .lineLimit(1)
+                                Text(banner.message)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                            Spacer()
+                            Button {
+                                inbox.dismissBanner()
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .padding(6)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .iosGlassCard(cornerRadius: 16)
+                        .padding(.horizontal, 12)
+                        .padding(.top, 8)
+                    }
+                    .buttonStyle(.plain)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .animation(.spring(response: 0.3, dampingFraction: 0.85), value: inbox.activeBanner?.id)
+            .onAppear {
+                chatVM.bind(connection: connection, inbox: inbox)
+                phoneNode.onNotificationReceived = { notif in
+                    inbox.handleLiveNotification(notif)
+                }
+                inbox.onActionReply = { notif, userText in
+                    chatVM.replyToNotification(notif, userText: userText)
                     selectedTab = 0
                 }
-                .tabItem {
-                    Label("Runs", systemImage: "waveform.path.ecg")
+                inbox.onActionDeepDive = { notif in
+                    chatVM.deepDiveNotification(notif)
+                    selectedTab = 0
                 }
-                .badge(chatVM.pendingApproval != nil ? 1 : 0)
-                .tag(1)
-
-                MacDeckView(connection: connection, phoneNode: phoneNode)
-                    .tabItem {
-                        Label("Mac Deck", systemImage: "desktopcomputer")
-                    }
-                    .tag(2)
-
-                BrainCronsView(connection: connection, phoneNode: phoneNode)
-                    .tabItem {
-                        Label("Cerveau", systemImage: "brain.head.profile")
-                    }
-                    .tag(3)
-            }
-            .tint(IOSTheme.accent)
-            .onAppear {
-                chatVM.bind(connection: connection)
+                inbox.onActionOpen = { notif in
+                    chatVM.openNotificationForReply(notif)
+                    selectedTab = 0
+                }
+                inbox.onActionArchive = { notif in
+                    inbox.archive(notif, using: connection)
+                }
+                inbox.configureAndRequestAuthorization()
                 phoneNode.updateConnection(baseURL: connection.baseURL, token: connection.token, isPaired: connection.isPaired)
-                Task { await phoneNode.syncContextToBrain(using: connection, force: false) }
+                Task {
+                    await phoneNode.syncContextToBrain(using: connection, force: false)
+                    await inbox.refresh(using: connection)
+                }
             }
             .onChange(of: connection.baseURL) { _, newURL in
                 phoneNode.updateConnection(baseURL: newURL, token: connection.token, isPaired: connection.isPaired)
@@ -51,16 +138,23 @@ struct HermesDeckIOSApp: App {
             .onChange(of: connection.isPaired) { _, paired in
                 phoneNode.updateConnection(baseURL: connection.baseURL, token: connection.token, isPaired: paired)
                 if paired {
-                    Task { await phoneNode.syncContextToBrain(using: connection, force: false) }
+                    Task {
+                        await phoneNode.syncContextToBrain(using: connection, force: false)
+                        await inbox.refresh(using: connection)
+                    }
                 }
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
+                    inbox.refreshAuthStatus()
                     Task {
                         await connection.checkHealth()
                         await phoneNode.syncContextToBrain(using: connection, force: false)
+                        await inbox.refresh(using: connection)
                     }
                     phoneNode.reconnectIfNeeded()
+                } else if phase == .background {
+                    inbox.scheduleBackgroundRefresh()
                 }
             }
             .sheet(isPresented: $connection.showPairingSheet) {
@@ -83,6 +177,12 @@ struct HermesDeckIOSApp: App {
             selectedTab = 1
             if let runId = parts.first, !runId.isEmpty {
                 chatVM.reconnectRun(runId: runId)
+                selectedTab = 0
+            }
+        case "inbox", "alerts", "notifications":
+            selectedTab = 1
+            if let idStr = parts.first, let id = Int(idStr), let found = inbox.findNotification(id: id) {
+                chatVM.openNotificationForReply(found)
                 selectedTab = 0
             }
         case "chat":

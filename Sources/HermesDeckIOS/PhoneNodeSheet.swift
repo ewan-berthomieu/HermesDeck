@@ -1,6 +1,7 @@
 import HermesDeckCore
 import SwiftUI
 import UIKit
+import UserNotifications
 
 struct PhoneNodeSheet: View {
     @ObservedObject var phoneNode: PhoneNodeClient
@@ -10,6 +11,7 @@ struct PhoneNodeSheet: View {
 
     @State private var newShortcut = ""
     @State private var copiedHint: String?
+    @State private var notifAuthStatus: UNAuthorizationStatus = .notDetermined
 
     var body: some View {
         NavigationStack {
@@ -50,6 +52,12 @@ struct PhoneNodeSheet: View {
                     }
                     permRow("Activité / Podomètre", state: phoneNode.capabilities.motionState) {
                         Task { await phoneNode.capabilities.requestMotionAccess(); phoneNode.sendHello() }
+                    }
+                    permRow("Notifications (Alertes)", state: notificationPermissionState) {
+                        Task {
+                            _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+                            await refreshNotifPermission()
+                        }
                     }
                     Button {
                         phoneNode.capabilities.openAppSettings()
@@ -170,7 +178,32 @@ struct PhoneNodeSheet: View {
                 if phase == .active {
                     phoneNode.capabilities.refreshPermissionStates()
                     phoneNode.sendHello()
+                    Task { await refreshNotifPermission() }
                 }
+            }
+            .task {
+                await refreshNotifPermission()
+            }
+        }
+    }
+
+    private var notificationPermissionState: PhonePermissionState {
+        switch notifAuthStatus {
+        case .authorized, .provisional, .ephemeral: return .authorized
+        case .denied: return .denied
+        default: return .notDetermined
+        }
+    }
+
+    private func refreshNotifPermission() async {
+        let status = await Self.fetchNotifStatus()
+        notifAuthStatus = status
+    }
+
+    nonisolated private static func fetchNotifStatus() async -> UNAuthorizationStatus {
+        await withCheckedContinuation { continuation in
+            UNUserNotificationCenter.current().getNotificationSettings { settings in
+                continuation.resume(returning: settings.authorizationStatus)
             }
         }
     }

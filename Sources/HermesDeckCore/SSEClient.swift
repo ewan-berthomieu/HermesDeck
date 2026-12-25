@@ -392,6 +392,38 @@ public actor RemoteClient {
         return try decoder.decode(RemoteActionResponse.self, from: data)
     }
 
+    // MARK: Proactive Agent Notifications
+
+    public func fetchNotifications(includeArchived: Bool = false, limit: Int = 60, afterId: Int? = nil) async throws -> [AgentNotificationDTO] {
+        var comps = URLComponents(string: baseURL + "/api/notifications")
+        var items: [URLQueryItem] = [URLQueryItem(name: "limit", value: String(limit))]
+        if includeArchived {
+            items.append(URLQueryItem(name: "include_archived", value: "1"))
+        }
+        if let afterId {
+            items.append(URLQueryItem(name: "after_id", value: String(afterId)))
+        }
+        comps?.queryItems = items
+        guard let url = comps?.url else { throw RemoteClientError.invalidURL }
+        var req = URLRequest(url: url)
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let data = try await performRaw(req)
+        return try decoder.decode([AgentNotificationDTO].self, from: data)
+    }
+
+    public func updateNotification(id: Int, status: String? = nil, sessionId: String? = nil) async throws -> AgentNotificationDTO {
+        let body = try encoder.encode(AgentNotificationUpdateRequest(status: status, sessionId: sessionId))
+        let req = try makeRequest(path: "/api/notifications/\(id)", method: "PATCH", body: body)
+        let data = try await performRaw(req)
+        return try decoder.decode(AgentNotificationDTO.self, from: data)
+    }
+
+    public func markAllNotificationsRead() async throws -> RemoteActionResponse {
+        let req = try makeRequest(path: "/api/notifications/read-all", method: "POST", body: Data("{}".utf8))
+        let data = try await performRaw(req)
+        return try decoder.decode(RemoteActionResponse.self, from: data)
+    }
+
     // MARK: Hermes Sessions & Agentic Runs
 
     public func listSessions(profile: String = "default", limit: Int = 50) async throws -> [HermesSessionDTO] {
