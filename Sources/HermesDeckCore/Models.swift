@@ -136,6 +136,9 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public var accentStyle: AccentStyle
     public var ambientBackdrop: Bool
     public var inferenceEngine: InferenceEngineKind
+    public var companionEnabled: Bool
+    public var companionBindHost: String
+    public var companionPort: Int
 
     public init(
         splashURL: String = "http://127.0.0.1:8000",
@@ -146,7 +149,10 @@ public struct AppConfig: Codable, Equatable, Sendable {
         glassStyle: GlassStyle = .system,
         accentStyle: AccentStyle = .system,
         ambientBackdrop: Bool = true,
-        inferenceEngine: InferenceEngineKind = .auto
+        inferenceEngine: InferenceEngineKind = .auto,
+        companionEnabled: Bool = true,
+        companionBindHost: String = "auto",
+        companionPort: Int = 8742
     ) {
         self.splashURL = splashURL
         self.splashLaunchAgent = splashLaunchAgent
@@ -157,11 +163,15 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.accentStyle = accentStyle
         self.ambientBackdrop = ambientBackdrop
         self.inferenceEngine = inferenceEngine
+        self.companionEnabled = companionEnabled
+        self.companionBindHost = companionBindHost
+        self.companionPort = companionPort
     }
 
     enum CodingKeys: String, CodingKey {
         case splashURL, splashLaunchAgent, hermesAppPath, webAppURL
         case appearanceMode, glassStyle, accentStyle, ambientBackdrop, inferenceEngine
+        case companionEnabled, companionBindHost, companionPort
     }
 
     public init(from decoder: Decoder) throws {
@@ -175,6 +185,9 @@ public struct AppConfig: Codable, Equatable, Sendable {
         accentStyle = try c.decodeIfPresent(AccentStyle.self, forKey: .accentStyle) ?? .system
         ambientBackdrop = try c.decodeIfPresent(Bool.self, forKey: .ambientBackdrop) ?? true
         inferenceEngine = try c.decodeIfPresent(InferenceEngineKind.self, forKey: .inferenceEngine) ?? .auto
+        companionEnabled = try c.decodeIfPresent(Bool.self, forKey: .companionEnabled) ?? true
+        companionBindHost = try c.decodeIfPresent(String.self, forKey: .companionBindHost) ?? "auto"
+        companionPort = try c.decodeIfPresent(Int.self, forKey: .companionPort) ?? 8742
     }
 
     public var resolvedSplashURL: String {

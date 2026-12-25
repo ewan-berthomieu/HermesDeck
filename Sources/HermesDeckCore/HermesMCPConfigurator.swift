@@ -1,3 +1,4 @@
+#if os(macOS)
 import Foundation
 
 public enum HermesMCPConfigurator {
@@ -91,3 +92,4 @@ public enum HermesMCPConfigurator {
         return "Connecté à Hermes (hermesdeck-memory)"
     }
 }
+#endif

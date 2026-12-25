@@ -1,3 +1,6 @@
+import AppKit
+import Combine
+import CoreImage.CIFilterBuiltins
 import HermesDeckCore
 import SwiftUI
 
@@ -857,6 +860,9 @@ struct ActivitySettingsTabView: View {
                 }
             }
 
+            // Compagnon iPhone (VPN)
+            CompanionSettingsCard(store: store)
+
             HStack(alignment: .top, spacing: 12) {
                 GlassCard(padding: 14, radius: 15) {
                     VStack(alignment: .leading, spacing: 8) {
@@ -891,6 +897,125 @@ struct ActivitySettingsTabView: View {
                 }
                 .frame(width: 220)
             }
+        }
+    }
+}
+
+// MARK: - Companion iPhone (VPN) QR Pairing Card
+
+private struct CompanionSettingsCard: View {
+    @ObservedObject var store: DeckStore
+    @Environment(\.deckPalette) private var palette
+    @State private var remainingSeconds: Int = 0
+    private let countdownTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+    private var qrImage: NSImage? {
+        guard let payload = store.activePairingPayload,
+              let data = try? JSONEncoder().encode(payload) else { return nil }
+        let context = CIContext()
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = data
+        filter.correctionLevel = "M"
+        guard let output = filter.outputImage else { return nil }
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+        guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else { return nil }
+        return NSImage(cgImage: cgImage, size: NSSize(width: 176, height: 176))
+    }
+
+    var body: some View {
+        GlassCard(padding: 15, radius: 16) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .center, spacing: 10) {
+                    SectionHeader(
+                        title: "Compagnon iPhone (VPN)",
+                        subtitle: "Pilotez Hermes, vos runs et le Mac Deck depuis l'app iOS via WireGuard (jamais exposé sur 0.0.0.0)."
+                    )
+                    Spacer()
+                    Text(store.companionRunning ? (store.companionIsVPN ? "VPN actif" : "LAN / Local") : "Arrêté")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .deckGlassPill(tint: store.companionRunning ? DeckTheme.statusOK : DeckTheme.statusWarn)
+                    Toggle("", isOn: Binding(
+                        get: { store.config.companionEnabled },
+                        set: { store.setCompanionEnabled($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                }
+
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Adresse d'écoute")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        Text(store.companionURL)
+                            .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                            .textSelection(.enabled)
+                        if !store.companionBoundHosts.isEmpty {
+                            Text("Interfaces : \(store.companionBoundHosts.joined(separator: ", ")) · port \(store.config.companionPort)")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Button {
+                        store.copyCompanionURL()
+                    } label: {
+                        Label("Copier URL", systemImage: "doc.on.doc")
+                    }
+                    .buttonStyle(DeckGlassButtonStyle(variant: .secondary, size: .compact))
+
+                    Button {
+                        store.generatePairingQR()
+                        remainingSeconds = 60
+                    } label: {
+                        Label("Générer QR d'appairage", systemImage: "qrcode")
+                    }
+                    .buttonStyle(DeckGlassButtonStyle(variant: .primary, size: .compact, tint: palette.accent))
+
+                    Button {
+                        store.revokeCompanionToken()
+                        remainingSeconds = 0
+                    } label: {
+                        Label("Révoquer", systemImage: "key.slash")
+                    }
+                    .buttonStyle(DeckGlassButtonStyle(variant: .secondary, size: .compact, tint: DeckTheme.statusCritical))
+                }
+
+                if store.activePairingPayload != nil, let img = qrImage {
+                    Divider().opacity(0.28)
+                    HStack(alignment: .center, spacing: 18) {
+                        Image(nsImage: img)
+                            .interpolation(.none)
+                            .resizable()
+                            .frame(width: 156, height: 156)
+                            .padding(10)
+                            .background(Color.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Scannez depuis HermesDeck iOS")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text("Code à usage unique valable \(max(0, remainingSeconds)) s. Activez d'abord votre tunnel WireGuard sur l'iPhone.")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("Hôte : \(store.activePairingPayload?.hostName ?? "")")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                }
+            }
+        }
+        .onReceive(countdownTimer) { _ in
+            guard let exp = store.pairingExpiresAt else {
+                remainingSeconds = 0
+                return
+            }
+            remainingSeconds = max(0, Int(ceil(exp.timeIntervalSinceNow)))
         }
     }
 }

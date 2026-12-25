@@ -1,0 +1,314 @@
+import HermesDeckCore
+import SwiftUI
+
+struct MacDeckView: View {
+    @ObservedObject var connection: ConnectionManager
+
+    @State private var snapshot = DeckSnapshotDTO()
+    @State private var cpuHistory: [Double] = []
+    @State private var gpuHistory: [Double] = []
+    @State private var ramHistory: [Double] = []
+    @State private var decodeHistory: [Double] = []
+    @State private var powerHistory: [Double] = []
+    @State private var gpuSlider: Double = 100
+    @State private var isDraggingSlider = false
+    @State private var actionFeedback: String?
+    @State private var errorMsg: String?
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                IOSAmbientBackdrop()
+
+                ScrollView {
+                    VStack(spacing: 14) {
+                        statusHeader
+
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                            metricCard("CPU", value: "\(Int(snapshot.cpuPercent))%", sub: "Charge Mac", history: cpuHistory, color: IOSTheme.secondaryAccent, maxVal: 100)
+                            metricCard("GPU", value: "\(Int(snapshot.gpuPercent))%", sub: String(format: "%.1f Go · Cap %d%%", snapshot.gpuMemGB, snapshot.gpuShare), history: gpuHistory, color: IOSTheme.gpuColor, maxVal: 100)
+                            metricCard("RAM unifiée", value: String(format: "%.1f Go", snapshot.ramUsedGB), sub: String(format: "/ %.0f Go", snapshot.ramTotalGB), history: ramHistory, color: IOSTheme.accent, maxVal: max(1, snapshot.ramTotalGB))
+                            metricCard("Decode", value: decodeLabel, sub: snapshot.maxContextLabel, history: decodeHistory, color: IOSTheme.statusOK, maxVal: max(150, (decodeHistory.max() ?? 100) * 1.15))
+                        }
+
+                        inferenceCard
+                        powerCard
+                        controlsCard
+
+                        if let actionFeedback {
+                            Text(actionFeedback)
+                                .font(.caption.weight(.medium))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .iosGlassPill(tint: IOSTheme.accent)
+                        }
+
+                        if let errorMsg {
+                            Text(errorMsg)
+                                .font(.caption)
+                                .foregroundStyle(IOSTheme.statusError)
+                        }
+                    }
+                    .padding(16)
+                }
+                .refreshable {
+                    await fetchSnapshot()
+                }
+            }
+            .navigationTitle("Mac Deck")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        connection.showPairingSheet = true
+                    } label: {
+                        Image(systemName: "qrcode")
+                    }
+                }
+            }
+            .task(id: connection.isPaired) {
+                guard connection.isPaired else { return }
+                while !Task.isCancelled {
+                    await fetchSnapshot()
+                    try? await Task.sleep(for: .seconds(3))
+                }
+            }
+        }
+    }
+
+    private var decodeLabel: String {
+        if let live = snapshot.decodeTokS, live > 0 {
+            return String(format: "%.0f t/s", live)
+        }
+        if let avg = snapshot.decodeAvgTokS, avg > 0 {
+            return String(format: "%.0f t/s", avg)
+        }
+        return "—"
+    }
+
+    private var statusHeader: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(snapshot.hostName.isEmpty ? (connection.hostName.isEmpty ? "MacBook Pro" : connection.hostName) : snapshot.hostName)
+                    .font(.headline)
+                Text(snapshot.activeModel.isEmpty ? snapshot.activeEngine : snapshot.activeModel)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer()
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(connection.isOnline ? IOSTheme.statusOK : IOSTheme.statusWarn)
+                    .frame(width: 8, height: 8)
+                Text(connection.isOnline ? (connection.latencyMs.map { "\($0) ms" } ?? "En ligne") : "Hors ligne")
+                    .font(.caption.monospaced())
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .iosGlassPill(tint: connection.isOnline ? IOSTheme.statusOK : IOSTheme.statusWarn)
+        }
+        .padding(14)
+        .iosGlassCard()
+    }
+
+    private func metricCard(_ title: String, value: String, sub: String, history: [Double], color: Color, maxVal: Double) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.title2.weight(.bold).monospacedDigit())
+            Text(sub)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            IOSSparkline(values: history, color: color, maxValue: maxVal)
+                .frame(height: 30)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .iosGlassCard(cornerRadius: 16)
+    }
+
+    private var inferenceCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Moteur \(snapshot.activeEngine)", systemImage: "bolt.horizontal.circle")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(snapshot.splashHealthy ? "Actif" : (snapshot.splashUnloaded ? "Déchargé" : "Arrêté"))
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .iosGlassPill(tint: snapshot.splashHealthy ? IOSTheme.statusOK : IOSTheme.statusWarn)
+            }
+
+            HStack(spacing: 16) {
+                miniStat("Prefill", snapshot.prefillTokS ?? snapshot.prefillAvgTokS, "t/s")
+                miniStat("TTFT p50", snapshot.ttftMs, "ms")
+                miniStat("ITL p50", snapshot.itlMs, "ms")
+            }
+
+            Divider().opacity(0.3)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Plafond GPU Splash")
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Text("\(Int(gpuSlider))%")
+                        .font(.caption.monospacedDigit().weight(.bold))
+                        .foregroundStyle(IOSTheme.accent)
+                }
+                Slider(value: $gpuSlider, in: 50...100, step: 5) { editing in
+                    isDraggingSlider = editing
+                    if !editing {
+                        let val = Int(gpuSlider)
+                        Task { await applyGpuShare(val) }
+                    }
+                }
+                .tint(IOSTheme.accent)
+            }
+        }
+        .padding(14)
+        .iosGlassCard()
+    }
+
+    private func miniStat(_ label: String, _ value: Double?, _ unit: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label).font(.caption2).foregroundStyle(.secondary)
+            Text(value.map { $0 > 0 ? String(format: "%.0f %@", $0, unit) : "—" } ?? "—")
+                .font(.subheadline.weight(.semibold).monospacedDigit())
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var powerCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("Énergie & Bypass", systemImage: snapshot.bypassActive ? "powerplug.fill" : "battery.75percent")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(IOSTheme.powerColor)
+                Spacer()
+                Text(snapshot.thermalLabel)
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .iosGlassPill(tint: snapshot.thermalWarning ? IOSTheme.statusWarn : IOSTheme.statusOK)
+            }
+
+            HStack {
+                Text(String(format: "%.1f W", snapshot.powerWatts))
+                    .font(.title3.weight(.bold).monospacedDigit())
+                Spacer()
+                Text("\(snapshot.batteryPercent)% · \(snapshot.bypassActive ? "Bypass actif" : (snapshot.onAC ? "Secteur" : "Batterie"))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            IOSSparkline(values: powerHistory, color: IOSTheme.powerColor)
+                .frame(height: 26)
+        }
+        .padding(14)
+        .iosGlassCard()
+    }
+
+    private var controlsCard: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                actionButton(
+                    snapshot.splashUnloaded ? "Charger modèle" : "Décharger",
+                    icon: "eject",
+                    tint: IOSTheme.secondaryAccent
+                ) {
+                    await sendAction("/api/deck/splash/unload")
+                }
+                actionButton("Redémarrer Splash", icon: "arrow.clockwise", tint: IOSTheme.gpuColor) {
+                    await sendAction("/api/deck/splash/restart")
+                }
+            }
+            HStack(spacing: 10) {
+                actionButton(
+                    snapshot.gatewayRunning ? "Pause Gateway" : "Démarrer Gateway",
+                    icon: snapshot.gatewayRunning ? "pause.circle" : "play.circle",
+                    tint: IOSTheme.accent
+                ) {
+                    await sendAction("/api/deck/gateway/toggle")
+                }
+                actionButton("Déconnecter", icon: "rectangle.portrait.and.arrow.right", tint: IOSTheme.statusError) {
+                    connection.disconnect()
+                }
+            }
+        }
+    }
+
+    private func actionButton(_ title: String, icon: String, tint: Color, action: @escaping () async -> Void) -> some View {
+        Button {
+            Task { await action() }
+        } label: {
+            Label(title, systemImage: icon)
+                .font(.caption.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+        }
+        .iosGlassCard(cornerRadius: 14, tint: tint)
+    }
+
+    private func fetchSnapshot() async {
+        guard let client = connection.client else { return }
+        do {
+            let s = try await client.fetchSnapshot()
+            snapshot = s
+            errorMsg = nil
+            if !isDraggingSlider {
+                gpuSlider = Double(s.gpuShare)
+            }
+            append(&cpuHistory, s.cpuPercent)
+            append(&gpuHistory, s.gpuPercent)
+            append(&ramHistory, s.ramUsedGB)
+            append(&powerHistory, s.powerWatts)
+            if let d = s.decodeTokS ?? s.decodeAvgTokS, d > 0 {
+                append(&decodeHistory, d)
+            }
+        } catch {
+            errorMsg = error.localizedDescription
+        }
+    }
+
+    private func applyGpuShare(_ percent: Int) async {
+        guard let client = connection.client else { return }
+        do {
+            let res = try await client.setGpuShare(percent: percent)
+            showFeedback(res.message)
+            IOSHaptics.light()
+        } catch {
+            errorMsg = error.localizedDescription
+        }
+    }
+
+    private func sendAction(_ path: String) async {
+        guard let client = connection.client else { return }
+        do {
+            let res = try await client.deckAction(path)
+            showFeedback(res.message)
+            IOSHaptics.success()
+            try? await Task.sleep(for: .seconds(1))
+            await fetchSnapshot()
+        } catch {
+            errorMsg = error.localizedDescription
+            IOSHaptics.error()
+        }
+    }
+
+    private func showFeedback(_ text: String) {
+        actionFeedback = text
+        Task {
+            try? await Task.sleep(for: .seconds(2.5))
+            if actionFeedback == text { actionFeedback = nil }
+        }
+    }
+
+    private func append(_ arr: inout [Double], _ val: Double, limit: Int = 28) {
+        arr.append(val)
+        if arr.count > limit { arr.removeFirst(arr.count - limit) }
+    }
+}

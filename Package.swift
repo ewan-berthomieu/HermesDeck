@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "HermesDeck",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v14), .iOS(.v17)],
     products: [
         .library(name: "HermesDeckCore", targets: ["HermesDeckCore"]),
         .executable(name: "HermesDeck", targets: ["HermesDeck"]),

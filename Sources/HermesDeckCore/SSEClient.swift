@@ -1,0 +1,628 @@
+import Foundation
+
+// MARK: - Pure-Foundation SSE Parser
+
+public struct SSEFrame: Equatable, Sendable {
+    public var event: String?
+    public var id: String?
+    public var data: String
+
+    public init(event: String? = nil, id: String? = nil, data: String) {
+        self.event = event
+        self.id = id
+        self.data = data
+    }
+}
+
+public struct SSEParser: Sendable {
+    private var currentEvent: String?
+    private var currentId: String?
+    private var dataLines: [String] = []
+
+    public init() {}
+
+    public mutating func feed(line rawLine: String) -> SSEFrame? {
+        let line = rawLine.hasSuffix("\r") ? String(rawLine.dropLast()) : rawLine
+        if line.isEmpty {
+            return flush()
+        }
+        if line.hasPrefix(":") {
+            return nil // keep-alive comment
+        }
+        let field: String
+        let value: String
+        if let colon = line.firstIndex(of: ":") {
+            field = String(line[..<colon])
+            let after = line.index(after: colon)
+            if after < line.endIndex && line[after] == " " {
+                value = String(line[line.index(after: after)...])
+            } else {
+                value = String(line[after...])
+            }
+        } else {
+            field = line
+            value = ""
+        }
+
+        switch field {
+        case "event":
+            currentEvent = value
+        case "data":
+            dataLines.append(value)
+        case "id":
+            currentId = value
+        default:
+            break
+        }
+        return nil
+    }
+
+    public mutating func flush() -> SSEFrame? {
+        guard !dataLines.isEmpty else {
+            currentEvent = nil
+            currentId = nil
+            return nil
+        }
+        let frame = SSEFrame(
+            event: currentEvent,
+            id: currentId,
+            data: dataLines.joined(separator: "\n")
+        )
+        currentEvent = nil
+        currentId = nil
+        dataLines.removeAll(keepingCapacity: true)
+        return frame
+    }
+}
+
+// MARK: - Hermes SSE Event Decoder
+
+public extension HermesRunEventDTO {
+    static func parse(frame: SSEFrame) -> HermesRunEventDTO {
+        let raw = frame.data
+        guard let data = raw.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            if let evt = frame.event, !evt.isEmpty {
+                return .unknown(type: evt, raw: raw)
+            }
+            return .unknown(type: "raw", raw: raw)
+        }
+
+        // `/api/sessions/{id}/chat/stream` wraps fields inside `payload`
+        let payload = (json["payload"] as? [String: Any]) ?? json
+        let type = (json["event"] as? String)
+            ?? (json["type"] as? String)
+            ?? frame.event
+            ?? ""
+        let runId = (json["run_id"] as? String) ?? (payload["run_id"] as? String)
+        let sessionId = (json["session_id"] as? String) ?? (payload["session_id"] as? String)
+
+        func str(_ keys: String...) -> String {
+            for k in keys {
+                if let v = payload[k] as? String, !v.isEmpty { return v }
+                if let v = json[k] as? String, !v.isEmpty { return v }
+            }
+            return ""
+        }
+
+        func argsString(_ obj: Any?) -> String {
+            guard let obj else { return "" }
+            if let s = obj as? String { return s }
+            if JSONSerialization.isValidJSONObject(obj),
+               let d = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]),
+               let s = String(data: d, encoding: .utf8) {
+                return s
+            }
+            return String(describing: obj)
+        }
+
+        switch type {
+        case "run.started", "message.started":
+            return .runStarted(runId: runId, sessionId: sessionId)
+
+        case "message.delta", "assistant.delta":
+            let delta = str("delta", "text", "content")
+            return .messageDelta(delta)
+
+        case "assistant.commentary":
+            return .commentary(str("text", "delta"))
+
+        case "reasoning.available":
+            return .thinkingDelta(str("delta", "preview", "text"))
+
+        case "tool.progress":
+            let name = str("tool_name", "name")
+            let delta = str("delta", "preview", "text")
+            if name == "_thinking" || name == "thinking" {
+                return .thinkingDelta(delta)
+            }
+            return .toolStarted(id: str("tool_call_id", "call_id"), name: name, argsPreview: "", preview: delta)
+
+        case "tool.started":
+            let id = str("tool_call_id", "call_id", "id")
+            let name = str("tool_name", "name")
+            let args = argsString(payload["args"] ?? json["args"])
+            return .toolStarted(
+                id: id.isEmpty ? name : id,
+                name: name.isEmpty ? "tool" : name,
+                argsPreview: String(args.prefix(400)),
+                preview: str("preview")
+            )
+
+        case "tool.completed":
+            let id = str("tool_call_id", "call_id", "id")
+            let name = str("tool_name", "name")
+            return .toolCompleted(
+                id: id.isEmpty ? name : id,
+                name: name.isEmpty ? "tool" : name,
+                preview: String(str("preview", "result", "output").prefix(600))
+            )
+
+        case "tool.failed":
+            let id = str("tool_call_id", "call_id", "id")
+            let name = str("tool_name", "name")
+            return .toolFailed(
+                id: id.isEmpty ? name : id,
+                name: name.isEmpty ? "tool" : name,
+                preview: String(str("preview", "error", "message").prefix(600))
+            )
+
+        case "subagent.start":
+            return .subagentStart(name: str("name", "role", "agent", "task"))
+
+        case "subagent.complete":
+            return .subagentComplete(name: str("name", "role", "agent", "task"))
+
+        case "approval.request":
+            let reqId = str("request_id", "approval_id", "id")
+            let choices = (payload["choices"] as? [String])
+                ?? (json["choices"] as? [String])
+                ?? ["once", "session", "deny"]
+            return .approvalRequest(HermesApprovalDTO(
+                runId: runId ?? "",
+                requestId: reqId.isEmpty ? UUID().uuidString : reqId,
+                command: str("command"),
+                description: str("description", "message", "reason"),
+                choices: choices
+            ))
+
+        case "approval.responded":
+            return .approvalResponded(choice: str("choice"))
+
+        case "run.steered":
+            let accepted = (payload["accepted"] as? Bool) ?? (json["accepted"] as? Bool) ?? true
+            return .runSteered(accepted: accepted)
+
+        case "run.completed", "assistant.completed":
+            var finalResp: String? = str("final_response", "output", "response", "text")
+            if let f = finalResp, f.isEmpty { finalResp = nil }
+            if finalResp == nil, let msg = payload["message"] as? [String: Any], let c = msg["content"] as? String {
+                finalResp = c
+            }
+            return .runCompleted(finalResponse: finalResp, sessionId: sessionId)
+
+        case "run.failed", "error":
+            return .runFailed(message: str("error", "message", "detail"))
+
+        case "run.cancelled", "run.interrupted", "run.stopped":
+            return .runCancelled
+
+        default:
+            return .unknown(type: type.isEmpty ? "unknown" : type, raw: String(raw.prefix(400)))
+        }
+    }
+}
+
+// MARK: - Remote HTTP / SSE Client (shared by iOS & tests)
+
+public enum RemoteClientError: Error, LocalizedError, Sendable {
+    case invalidURL
+    case unauthorized
+    case httpStatus(Int, String)
+    case decodingFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidURL: return "URL invalide"
+        case .unauthorized: return "Authentification refusée (401) — ré-appairez l'iPhone"
+        case .httpStatus(let code, let body): return "HTTP \(code): \(body.prefix(180))"
+        case .decodingFailed(let msg): return "Réponse invalide: \(msg)"
+        }
+    }
+}
+
+public actor RemoteClient {
+    public var baseURL: String
+    public var token: String
+    private let session: URLSession
+    private let decoder: JSONDecoder
+    private let encoder: JSONEncoder
+
+    public init(baseURL: String, token: String, timeout: TimeInterval = 20) {
+        self.baseURL = CompanionNetworkHelpers.normalizedBaseURL(baseURL)
+        self.token = token
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = timeout
+        cfg.timeoutIntervalForResource = 3600
+        cfg.waitsForConnectivity = false
+        self.session = URLSession(configuration: cfg)
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        self.decoder = dec
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        self.encoder = enc
+    }
+
+    public func updateCredentials(baseURL: String, token: String) {
+        self.baseURL = CompanionNetworkHelpers.normalizedBaseURL(baseURL)
+        self.token = token
+    }
+
+    private func makeRequest(path: String, method: String = "GET", body: Data? = nil, auth: Bool = true) throws -> URLRequest {
+        guard let url = URL(string: baseURL + path) else { throw RemoteClientError.invalidURL }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        if auth && !token.isEmpty {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if let body {
+            req.httpBody = body
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        return req
+    }
+
+    private func performRaw(_ req: URLRequest) async throws -> Data {
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse else {
+            throw RemoteClientError.httpStatus(0, "No HTTP response")
+        }
+        if http.statusCode == 401 { throw RemoteClientError.unauthorized }
+        guard (200..<300).contains(http.statusCode) else {
+            let text = String(data: data, encoding: .utf8) ?? ""
+            throw RemoteClientError.httpStatus(http.statusCode, text)
+        }
+        return data
+    }
+
+    // MARK: Pairing & Health
+
+    public func ping() async throws -> Bool {
+        let req = try makeRequest(path: "/api/ping", auth: false)
+        _ = try await performRaw(req)
+        return true
+    }
+
+    public func exchangePairCode(_ pairCode: String, deviceName: String) async throws -> PairExchangeResponse {
+        let body = try encoder.encode(PairExchangeRequest(pairCode: pairCode, deviceName: deviceName))
+        let req = try makeRequest(path: "/api/pair/exchange", method: "POST", body: body, auth: false)
+        let data = try await performRaw(req)
+        return try decoder.decode(PairExchangeResponse.self, from: data)
+    }
+
+    // MARK: Deck Telemetry & Controls
+
+    public func fetchSnapshot() async throws -> DeckSnapshotDTO {
+        let req = try makeRequest(path: "/api/deck/snapshot")
+        let data = try await performRaw(req)
+        return try decoder.decode(DeckSnapshotDTO.self, from: data)
+    }
+
+    public func setGpuShare(percent: Int) async throws -> RemoteActionResponse {
+        let body = try encoder.encode(GpuShareRequest(percent: percent))
+        let req = try makeRequest(path: "/api/deck/gpu-share", method: "POST", body: body)
+        let data = try await performRaw(req)
+        return try decoder.decode(RemoteActionResponse.self, from: data)
+    }
+
+    public func deckAction(_ path: String) async throws -> RemoteActionResponse {
+        let req = try makeRequest(path: path, method: "POST", body: Data("{}".utf8))
+        let data = try await performRaw(req)
+        return try decoder.decode(RemoteActionResponse.self, from: data)
+    }
+
+    // MARK: Brain & Crons
+
+    public func fetchBrainStats() async throws -> BrainStatsDTO {
+        let req = try makeRequest(path: "/api/brain/stats")
+        let data = try await performRaw(req)
+        return try decoder.decode(BrainStatsDTO.self, from: data)
+    }
+
+    public func fetchBrainMemories(kind: String? = nil, query: String? = nil, limit: Int = 200) async throws -> [BrainMemoryDTO] {
+        var comps = URLComponents(string: baseURL + "/api/brain/memories")
+        var items: [URLQueryItem] = [URLQueryItem(name: "limit", value: String(limit))]
+        if let kind, !kind.isEmpty, kind != "all" {
+            items.append(URLQueryItem(name: "kind", value: kind))
+        }
+        if let query, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            items.append(URLQueryItem(name: "q", value: query))
+        }
+        comps?.queryItems = items
+        guard let url = comps?.url else { throw RemoteClientError.invalidURL }
+        var req = URLRequest(url: url)
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let data = try await performRaw(req)
+        return try decoder.decode([BrainMemoryDTO].self, from: data)
+    }
+
+    public func addBrainMemory(_ request: BrainMemoryCreateRequest) async throws -> RemoteActionResponse {
+        let body = try encoder.encode(request)
+        let req = try makeRequest(path: "/api/brain/memories", method: "POST", body: body)
+        let data = try await performRaw(req)
+        return try decoder.decode(RemoteActionResponse.self, from: data)
+    }
+
+    public func deleteBrainMemory(id: Int) async throws -> RemoteActionResponse {
+        let req = try makeRequest(path: "/api/brain/memories/\(id)", method: "DELETE")
+        let data = try await performRaw(req)
+        return try decoder.decode(RemoteActionResponse.self, from: data)
+    }
+
+    public func triggerBrainIngest() async throws -> RemoteActionResponse {
+        let req = try makeRequest(path: "/api/brain/ingest", method: "POST", body: Data("{}".utf8))
+        let data = try await performRaw(req)
+        return try decoder.decode(RemoteActionResponse.self, from: data)
+    }
+
+    public func fetchCrons() async throws -> [CronJobDTO] {
+        let req = try makeRequest(path: "/api/crons")
+        let data = try await performRaw(req)
+        return try decoder.decode([CronJobDTO].self, from: data)
+    }
+
+    public func runCron(id: String) async throws -> RemoteActionResponse {
+        let req = try makeRequest(path: "/api/crons/\(id)/run", method: "POST", body: Data("{}".utf8))
+        let data = try await performRaw(req)
+        return try decoder.decode(RemoteActionResponse.self, from: data)
+    }
+
+    // MARK: Hermes Sessions & Agentic Runs
+
+    public func listSessions(profile: String = "default", limit: Int = 50) async throws -> [HermesSessionDTO] {
+        let prefix = CompanionNetworkHelpers.profilePrefix(profile)
+        let req = try makeRequest(path: "/api/hermes\(prefix)/api/sessions?limit=\(limit)")
+        let data = try await performRaw(req)
+        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return []
+        }
+        let rows = (obj["sessions"] as? [[String: Any]]) ?? (obj["data"] as? [[String: Any]]) ?? []
+        return rows.compactMap { row in
+            guard let id = row["id"] as? String ?? row["session_id"] as? String else { return nil }
+            let rawTitle = (row["title"] as? String) ?? ""
+            return HermesSessionDTO(
+                id: id,
+                title: rawTitle.isEmpty ? "Session \(id.prefix(8))" : rawTitle,
+                source: (row["source"] as? String) ?? "api_server",
+                profile: profile,
+                model: (row["model"] as? String) ?? "",
+                createdAt: String(describing: row["created_at"] ?? ""),
+                updatedAt: String(describing: row["last_active"] ?? row["updated_at"] ?? ""),
+                messageCount: (row["message_count"] as? Int) ?? (row["turn_count"] as? Int) ?? 0,
+                pinned: (row["pinned"] as? Bool) ?? false
+            )
+        }
+    }
+
+    public func createSession(title: String? = nil, profile: String = "default") async throws -> HermesSessionDTO {
+        let prefix = CompanionNetworkHelpers.profilePrefix(profile)
+        var payload: [String: Any] = [:]
+        if let title, !title.isEmpty { payload["title"] = title }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = try makeRequest(path: "/api/hermes\(prefix)/api/sessions", method: "POST", body: body)
+        let data = try await performRaw(req)
+        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw RemoteClientError.decodingFailed("session create")
+        }
+        let row = (obj["session"] as? [String: Any]) ?? obj
+        guard let id = (row["id"] as? String) ?? (row["session_id"] as? String) else {
+            throw RemoteClientError.decodingFailed("missing session id")
+        }
+        return HermesSessionDTO(
+            id: id,
+            title: (row["title"] as? String) ?? title ?? "Nouvelle session",
+            source: (row["source"] as? String) ?? "api_server",
+            profile: profile,
+            model: (row["model"] as? String) ?? ""
+        )
+    }
+
+    public func fetchSessionMessages(sessionId: String, profile: String = "default") async throws -> [HermesMessageDTO] {
+        let prefix = CompanionNetworkHelpers.profilePrefix(profile)
+        let req = try makeRequest(path: "/api/hermes\(prefix)/api/sessions/\(sessionId)/messages")
+        let data = try await performRaw(req)
+        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        let rows = (obj["messages"] as? [[String: Any]]) ?? (obj["data"] as? [[String: Any]]) ?? []
+        return rows.enumerated().compactMap { idx, row in
+            let role = (row["role"] as? String) ?? "assistant"
+            let id = (row["id"] as? String) ?? "msg_\(idx)"
+            let content: String
+            var hasImage = false
+            if let s = row["content"] as? String {
+                content = s
+            } else if let parts = row["content"] as? [[String: Any]] {
+                content = parts.compactMap { part in
+                    let type = (part["type"] as? String) ?? ""
+                    if type == "image_url" || type == "input_image" {
+                        hasImage = true
+                        return nil
+                    }
+                    return part["text"] as? String
+                }.joined(separator: "\n")
+            } else {
+                content = ""
+            }
+            let reasoning = (row["reasoning"] as? String) ?? (row["reasoning_content"] as? String) ?? ""
+            var tools: [HermesToolCallDTO] = []
+            if let tc = row["tool_calls"] as? [[String: Any]] {
+                for call in tc {
+                    let fn = call["function"] as? [String: Any]
+                    let name = (fn?["name"] as? String) ?? (call["name"] as? String) ?? "tool"
+                    let args = (fn?["arguments"] as? String) ?? ""
+                    tools.append(HermesToolCallDTO(
+                        id: (call["id"] as? String) ?? UUID().uuidString,
+                        name: name,
+                        argsPreview: String(args.prefix(300)),
+                        status: .completed
+                    ))
+                }
+            }
+            if content.isEmpty && reasoning.isEmpty && tools.isEmpty && !hasImage { return nil }
+            if role == "tool" { return nil }
+            return HermesMessageDTO(id: id, role: role, content: content, reasoning: reasoning, toolCalls: tools, hasImage: hasImage)
+        }
+    }
+
+    public func deleteSession(sessionId: String, profile: String = "default") async throws {
+        let prefix = CompanionNetworkHelpers.profilePrefix(profile)
+        let req = try makeRequest(path: "/api/hermes\(prefix)/api/sessions/\(sessionId)", method: "DELETE")
+        _ = try await performRaw(req)
+    }
+
+    public func startRun(
+        sessionId: String,
+        input: String,
+        imageDataURL: String? = nil,
+        reasoningEffort: String = "low",
+        profile: String = "default"
+    ) async throws -> String {
+        let prefix = CompanionNetworkHelpers.profilePrefix(profile)
+        var bodyObj: [String: Any] = [
+            "session_id": sessionId,
+            "reasoning_effort": reasoningEffort,
+        ]
+        if let imageDataURL, !imageDataURL.isEmpty {
+            bodyObj["input"] = [
+                ["type": "text", "text": input.isEmpty ? "Analyse cette image." : input],
+                ["type": "image_url", "image_url": ["url": imageDataURL]],
+            ]
+        } else {
+            bodyObj["input"] = input
+        }
+        let body = try JSONSerialization.data(withJSONObject: bodyObj)
+        let req = try makeRequest(path: "/api/hermes\(prefix)/v1/runs", method: "POST", body: body)
+        let data = try await performRaw(req)
+        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let runId = obj["run_id"] as? String ?? obj["id"] as? String else {
+            throw RemoteClientError.decodingFailed("missing run_id")
+        }
+        return runId
+    }
+
+    public func streamRunEvents(runId: String, profile: String = "default") -> AsyncThrowingStream<HermesRunEventDTO, Error> {
+        let prefix = CompanionNetworkHelpers.profilePrefix(profile)
+        let path = "/api/hermes\(prefix)/v1/runs/\(runId)/events"
+        return streamSSE(path: path, method: "GET", body: nil)
+    }
+
+    public func streamSessionChat(
+        sessionId: String,
+        message: String,
+        imageDataURL: String? = nil,
+        reasoningEffort: String = "low",
+        profile: String = "default"
+    ) -> AsyncThrowingStream<HermesRunEventDTO, Error> {
+        let prefix = CompanionNetworkHelpers.profilePrefix(profile)
+        var bodyObj: [String: Any] = [
+            "message": message,
+            "reasoning_effort": reasoningEffort,
+        ]
+        if let imageDataURL, !imageDataURL.isEmpty {
+            bodyObj["content"] = [
+                ["type": "text", "text": message.isEmpty ? "Analyse cette image." : message],
+                ["type": "image_url", "image_url": ["url": imageDataURL]],
+            ]
+        }
+        let body = try? JSONSerialization.data(withJSONObject: bodyObj)
+        return streamSSE(path: "/api/hermes\(prefix)/api/sessions/\(sessionId)/chat/stream", method: "POST", body: body)
+    }
+
+    public func steerRun(runId: String, message: String, profile: String = "default") async throws {
+        let prefix = CompanionNetworkHelpers.profilePrefix(profile)
+        let body = try JSONSerialization.data(withJSONObject: ["message": message, "input": message])
+        let req = try makeRequest(path: "/api/hermes\(prefix)/v1/runs/\(runId)/steer", method: "POST", body: body)
+        _ = try await performRaw(req)
+    }
+
+    public func respondApproval(runId: String, requestId: String?, choice: String, profile: String = "default") async throws {
+        let prefix = CompanionNetworkHelpers.profilePrefix(profile)
+        var payload: [String: Any] = ["choice": choice]
+        if let requestId, !requestId.isEmpty { payload["request_id"] = requestId }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = try makeRequest(path: "/api/hermes\(prefix)/v1/runs/\(runId)/approval", method: "POST", body: body)
+        _ = try await performRaw(req)
+    }
+
+    public func stopRun(runId: String, profile: String = "default") async throws {
+        let prefix = CompanionNetworkHelpers.profilePrefix(profile)
+        let req = try makeRequest(path: "/api/hermes\(prefix)/v1/runs/\(runId)/stop", method: "POST", body: Data("{}".utf8))
+        _ = try await performRaw(req)
+    }
+
+    private func streamSSE(path: String, method: String, body: Data?) -> AsyncThrowingStream<HermesRunEventDTO, Error> {
+        let currentBase = baseURL
+        let currentToken = token
+        let urlSession = session
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    guard let url = URL(string: currentBase + path) else {
+                        throw RemoteClientError.invalidURL
+                    }
+                    var req = URLRequest(url: url)
+                    req.httpMethod = method
+                    req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                    req.setValue("Bearer \(currentToken)", forHTTPHeaderField: "Authorization")
+                    if let body {
+                        req.httpBody = body
+                        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    }
+                    let (bytes, resp) = try await urlSession.bytes(for: req)
+                    guard let http = resp as? HTTPURLResponse else {
+                        throw RemoteClientError.httpStatus(0, "No HTTP response")
+                    }
+                    if http.statusCode == 401 { throw RemoteClientError.unauthorized }
+                    guard (200..<300).contains(http.statusCode) else {
+                        throw RemoteClientError.httpStatus(http.statusCode, "SSE stream refused")
+                    }
+
+                    var parser = SSEParser()
+                    var lineBytes: [UInt8] = []
+                    lineBytes.reserveCapacity(512)
+                    for try await byte in bytes {
+                        if Task.isCancelled { break }
+                        if byte == 0x0A {
+                            let line = String(decoding: lineBytes, as: UTF8.self)
+                            lineBytes.removeAll(keepingCapacity: true)
+                            if let frame = parser.feed(line: line) {
+                                continuation.yield(HermesRunEventDTO.parse(frame: frame))
+                            }
+                        } else {
+                            lineBytes.append(byte)
+                        }
+                    }
+                    if !lineBytes.isEmpty {
+                        let line = String(decoding: lineBytes, as: UTF8.self)
+                        if let frame = parser.feed(line: line) {
+                            continuation.yield(HermesRunEventDTO.parse(frame: frame))
+                        }
+                    }
+                    if let trailing = parser.flush() {
+                        continuation.yield(HermesRunEventDTO.parse(frame: trailing))
+                    }
+                    continuation.finish()
+                } catch {
+                    if !Task.isCancelled {
+                        continuation.finish(throwing: error)
+                    } else {
+                        continuation.finish()
+                    }
+                }
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
+    }
+}

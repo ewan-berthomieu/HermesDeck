@@ -1,0 +1,602 @@
+import HermesDeckCore
+import PhotosUI
+import SwiftUI
+import UIKit
+
+struct ChatView: View {
+    @ObservedObject var chatVM: ChatViewModel
+    @ObservedObject var connection: ConnectionManager
+    @ObservedObject var voice: VoiceController
+
+    @State private var showSessions = false
+    @State private var selectedPhoto: PhotosPickerItem?
+    @State private var showCamera = false
+
+    private let efforts = ["low", "medium", "high", "xhigh"]
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                IOSAmbientBackdrop()
+
+                VStack(spacing: 0) {
+                    if let error = chatVM.errorMessage {
+                        errorBanner(error)
+                    }
+
+                    if let ap = chatVM.pendingApproval {
+                        ApprovalBannerCard(approval: ap) { choice in
+                            chatVM.respondApproval(ap, choice: choice)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.top, 8)
+                    }
+
+                    messagesScroll
+
+                    if !chatVM.commentary.isEmpty {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(chatVM.commentary)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 6)
+                    }
+
+                    composerArea
+                }
+            }
+            .navigationTitle(chatVM.activeSession?.title ?? "Agent Hermes")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        showSessions = true
+                    } label: {
+                        Image(systemName: "line.3.horizontal")
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    HStack(spacing: 8) {
+                        profileMenu
+                        Button {
+                            Task { await chatVM.createNewSession() }
+                        } label: {
+                            Image(systemName: "square.and.pencil")
+                        }
+                    }
+                }
+            }
+            .sheet(isPresented: $showSessions) {
+                sessionsSheet
+            }
+            .sheet(isPresented: $showCamera) {
+                ImageCameraPicker { image in
+                    chatVM.attachedImage = image
+                }
+                .ignoresSafeArea()
+            }
+            .onChange(of: selectedPhoto) { _, item in
+                guard let item else { return }
+                Task {
+                    if let data = try? await item.loadTransferable(type: Data.self),
+                       let img = UIImage(data: data) {
+                        chatVM.attachedImage = img
+                    }
+                    selectedPhoto = nil
+                }
+            }
+            .task(id: connection.activeProfile) {
+                if connection.isPaired {
+                    await chatVM.loadSessions()
+                }
+            }
+        }
+    }
+
+    private var profileMenu: some View {
+        Menu {
+            ForEach(connection.availableProfiles, id: \.self) { prof in
+                Button {
+                    connection.setProfile(prof)
+                } label: {
+                    if prof == connection.activeProfile {
+                        Label(prof, systemImage: "checkmark")
+                    } else {
+                        Text(prof)
+                    }
+                }
+            }
+        } label: {
+            Text(connection.activeProfile == "default" ? "Mac" : connection.activeProfile)
+                .font(.caption2.weight(.semibold))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .iosGlassPill(tint: connection.isOnline ? IOSTheme.accent : IOSTheme.statusWarn)
+        }
+    }
+
+    private var messagesScroll: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    if chatVM.messages.isEmpty {
+                        VStack(spacing: 10) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 36))
+                                .foregroundStyle(IOSTheme.accent)
+                            Text("Prêt sur \(connection.hostName.isEmpty ? "votre Mac" : connection.hostName)")
+                                .font(.headline)
+                            Text("Conversations partagées avec Hermes Desktop. Dictez, joignez une photo (Muse Vision) ou pilotez vos runs en direct.")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        .padding(.horizontal, 28)
+                        .padding(.top, 70)
+                    } else {
+                        ForEach(chatVM.messages) { msg in
+                            MessageBubbleView(message: msg, isStreaming: chatVM.isStreaming && msg.id == chatVM.messages.last?.id)
+                                .id(msg.id)
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+            }
+            .onChange(of: chatVM.messages.last?.content) { _, _ in
+                if let last = chatVM.messages.last {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        proxy.scrollTo(last.id, anchor: .bottom)
+                    }
+                }
+            }
+            .onChange(of: chatVM.messages.count) { _, _ in
+                if let last = chatVM.messages.last {
+                    proxy.scrollTo(last.id, anchor: .bottom)
+                }
+            }
+        }
+    }
+
+    private var composerArea: some View {
+        VStack(spacing: 8) {
+            if chatVM.isStreaming {
+                HStack(spacing: 8) {
+                    TextField("Réorienter l'agent (steer)…", text: $chatVM.steerText)
+                        .textFieldStyle(.plain)
+                        .font(.subheadline)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+                        .onSubmit { chatVM.steerActiveRun() }
+
+                    Button {
+                        chatVM.steerActiveRun()
+                    } label: {
+                        Image(systemName: "arrow.turn.up.right")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(9)
+                    }
+                    .iosGlassPill(tint: IOSTheme.secondaryAccent)
+                    .disabled(chatVM.steerText.trimmingCharacters(in: .whitespaces).isEmpty)
+
+                    Button {
+                        chatVM.stopActiveRun()
+                    } label: {
+                        Image(systemName: "stop.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(IOSTheme.statusError)
+                            .padding(9)
+                    }
+                    .iosGlassPill(tint: IOSTheme.statusError)
+                }
+                .padding(.horizontal, 12)
+            }
+
+            if let img = chatVM.attachedImage {
+                HStack {
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 56, height: 56)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    Text("Image jointe (Muse Vision)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        chatVM.attachedImage = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 14)
+            }
+
+            if voice.isRecording {
+                HStack(spacing: 8) {
+                    Circle().fill(IOSTheme.statusError).frame(width: 8, height: 8)
+                    Text(voice.transcript.isEmpty ? "Écoute en français…" : voice.transcript)
+                        .font(.caption)
+                        .lineLimit(2)
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+            }
+
+            HStack(spacing: 8) {
+                Menu {
+                    Picker("Effort", selection: $chatVM.reasoningEffort) {
+                        ForEach(efforts, id: \.self) { eff in
+                            Text(eff.uppercased()).tag(eff)
+                        }
+                    }
+                } label: {
+                    Text(chatVM.reasoningEffort.uppercased())
+                        .font(.caption2.weight(.bold).monospaced())
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .iosGlassPill(tint: IOSTheme.accent)
+                }
+
+                PhotosPicker(selection: $selectedPhoto, matching: .images) {
+                    Image(systemName: "photo")
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                }
+
+                Button {
+                    showCamera = true
+                } label: {
+                    Image(systemName: "camera")
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                }
+
+                TextField("Message à Hermes…", text: $chatVM.draftText, axis: .vertical)
+                    .lineLimit(1...5)
+                    .textFieldStyle(.plain)
+                    .padding(.vertical, 4)
+
+                Button {
+                    voice.toggleRecording { text in
+                        chatVM.draftText = (chatVM.draftText.isEmpty ? "" : chatVM.draftText + " ") + text
+                    }
+                } label: {
+                    Image(systemName: voice.isRecording ? "mic.fill" : "mic")
+                        .font(.body)
+                        .foregroundStyle(voice.isRecording ? IOSTheme.statusError : .secondary)
+                }
+
+                Button {
+                    chatVM.sendMessage(voice: voice)
+                } label: {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 30))
+                        .foregroundStyle(IOSTheme.accent)
+                }
+                .disabled(chatVM.isStreaming || (chatVM.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && chatVM.attachedImage == nil))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .iosGlassCard(cornerRadius: 22)
+            .padding(.horizontal, 10)
+            .padding(.bottom, 8)
+        }
+        .background(.clear)
+    }
+
+    private func errorBanner(_ text: String) -> some View {
+        HStack {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(IOSTheme.statusError)
+            Text(text)
+                .font(.caption)
+                .lineLimit(2)
+            Spacer()
+            Button { chatVM.errorMessage = nil } label: {
+                Image(systemName: "xmark")
+                    .font(.caption)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .iosGlassCard(cornerRadius: 12, tint: IOSTheme.statusError)
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+    }
+
+    private var sessionsSheet: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Toggle("Lire les réponses à voix haute", isOn: $voice.speakReplies)
+                }
+                Section("Conversations partagées") {
+                    ForEach(chatVM.sessions) { session in
+                        Button {
+                            Task {
+                                await chatVM.selectSession(session)
+                                showSessions = false
+                            }
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(session.title)
+                                        .font(.subheadline.weight(session.id == chatVM.activeSession?.id ? .semibold : .regular))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Text("\(session.source) · \(session.messageCount) msg")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if session.id == chatVM.activeSession?.id {
+                                    Image(systemName: "checkmark")
+                                        .foregroundStyle(IOSTheme.accent)
+                                }
+                            }
+                        }
+                        .swipeActions {
+                            Button(role: .destructive) {
+                                Task { await chatVM.deleteSession(session) }
+                            } label: {
+                                Label("Supprimer", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Sessions Hermes")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Fermer") { showSessions = false }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        Task {
+                            await chatVM.createNewSession()
+                            showSessions = false
+                        }
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                }
+            }
+            .refreshable {
+                await chatVM.loadSessions()
+            }
+        }
+    }
+}
+
+// MARK: - Message Bubble, Thinking Disclosure & Tool Timeline
+
+struct MessageBubbleView: View {
+    let message: HermesMessageDTO
+    let isStreaming: Bool
+    @State private var showThinking = false
+
+    private var isUser: Bool { message.role == "user" }
+
+    var body: some View {
+        HStack {
+            if isUser { Spacer(minLength: 42) }
+
+            VStack(alignment: isUser ? .trailing : .leading, spacing: 8) {
+                if !isUser && !message.reasoning.isEmpty {
+                    DisclosureGroup(isExpanded: $showThinking) {
+                        Text(message.reasoning)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 4)
+                    } label: {
+                        Label("Réflexion", systemImage: "brain.head.profile")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(10)
+                    .iosGlassCard(cornerRadius: 12)
+                }
+
+                if !isUser && !message.toolCalls.isEmpty {
+                    VStack(spacing: 6) {
+                        ForEach(message.toolCalls) { tool in
+                            ToolCallRow(tool: tool)
+                        }
+                    }
+                }
+
+                if isUser {
+                    VStack(alignment: .trailing, spacing: 4) {
+                        if message.hasImage {
+                            Label("Image jointe", systemImage: "photo")
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.85))
+                        }
+                        Text(message.content)
+                            .font(.body)
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(IOSTheme.accent, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                } else {
+                    if message.content.isEmpty && isStreaming {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("Génération…").font(.caption).foregroundStyle(.secondary)
+                        }
+                        .padding(12)
+                        .iosGlassCard(cornerRadius: 16)
+                    } else if !message.content.isEmpty {
+                        Text(markdownAttributed(message.content))
+                            .font(.body)
+                            .textSelection(.enabled)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .iosGlassCard(cornerRadius: 18)
+                    }
+                }
+            }
+
+            if !isUser { Spacer(minLength: 24) }
+        }
+    }
+
+    private func markdownAttributed(_ text: String) -> AttributedString {
+        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+            ?? AttributedString(text)
+    }
+}
+
+struct ToolCallRow: View {
+    let tool: HermesToolCallDTO
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button {
+                withAnimation(.snappy) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 8) {
+                    statusIcon
+                    Text(tool.name)
+                        .font(.caption.weight(.semibold).monospaced())
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if expanded {
+                if !tool.argsPreview.isEmpty {
+                    Text(tool.argsPreview)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                if !tool.resultPreview.isEmpty {
+                    Divider().opacity(0.3)
+                    Text(tool.resultPreview)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.primary.opacity(0.85))
+                        .textSelection(.enabled)
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .iosGlassCard(cornerRadius: 12, tint: tool.status == .failed ? IOSTheme.statusError : nil)
+    }
+
+    @ViewBuilder
+    private var statusIcon: some View {
+        switch tool.status {
+        case .running:
+            ProgressView().controlSize(.mini)
+        case .completed:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.caption)
+                .foregroundStyle(IOSTheme.statusOK)
+        case .failed:
+            Image(systemName: "xmark.circle.fill")
+                .font(.caption)
+                .foregroundStyle(IOSTheme.statusError)
+        }
+    }
+}
+
+struct ApprovalBannerCard: View {
+    let approval: HermesApprovalDTO
+    var onChoose: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Approbation requise", systemImage: "hand.raised.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(IOSTheme.statusWarn)
+
+            if !approval.command.isEmpty {
+                Text(approval.command)
+                    .font(.caption.monospaced())
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
+            }
+            if !approval.description.isEmpty {
+                Text(approval.description)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 8) {
+                ForEach(approval.choices, id: \.self) { choice in
+                    Button {
+                        onChoose(choice)
+                    } label: {
+                        Text(label(for: choice))
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                    }
+                    .iosGlassPill(tint: choice == "deny" ? IOSTheme.statusError : IOSTheme.accent)
+                }
+            }
+        }
+        .padding(14)
+        .iosGlassCard(cornerRadius: 16, tint: IOSTheme.statusWarn)
+    }
+
+    private func label(for choice: String) -> String {
+        switch choice {
+        case "once": return "Autoriser 1×"
+        case "session": return "Session"
+        case "deny": return "Refuser"
+        default: return choice
+        }
+    }
+}
+
+// MARK: - Camera Image Picker
+
+private struct ImageCameraPicker: UIViewControllerRepresentable {
+    var onCapture: (UIImage) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = UIImagePickerController.isSourceTypeAvailable(.camera) ? .camera : .photoLibrary
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    final class Coordinator: NSObject, UINavigationControllerDelegate, UIImagePickerControllerDelegate {
+        let parent: ImageCameraPicker
+        init(parent: ImageCameraPicker) { self.parent = parent }
+
+        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            if let img = info[.originalImage] as? UIImage {
+                parent.onCapture(img)
+            }
+            parent.dismiss()
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            parent.dismiss()
+        }
+    }
+}

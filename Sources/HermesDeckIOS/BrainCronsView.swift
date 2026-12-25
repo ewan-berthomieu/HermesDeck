@@ -1,0 +1,374 @@
+import HermesDeckCore
+import SwiftUI
+
+struct BrainCronsView: View {
+    @ObservedObject var connection: ConnectionManager
+
+    @State private var segment = 0
+    @State private var stats = BrainStatsDTO()
+    @State private var memories: [BrainMemoryDTO] = []
+    @State private var crons: [CronJobDTO] = []
+    @State private var query = ""
+    @State private var selectedKind = "all"
+    @State private var showAddSheet = false
+    @State private var ingesting = false
+    @State private var toast: String?
+    @State private var errorMsg: String?
+
+    private let kinds = ["all", "fact", "infra", "procedure", "preference", "decision", "error_fix"]
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                IOSAmbientBackdrop()
+
+                VStack(spacing: 10) {
+                    Picker("Section", selection: $segment) {
+                        Text("Cerveau (\(stats.active))").tag(0)
+                        Text("Crons (\(crons.count))").tag(1)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+
+                    if let toast {
+                        Text(toast)
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .iosGlassPill(tint: IOSTheme.accent)
+                    }
+
+                    if let errorMsg {
+                        Text(errorMsg)
+                            .font(.caption)
+                            .foregroundStyle(IOSTheme.statusError)
+                            .padding(.horizontal, 16)
+                    }
+
+                    if segment == 0 {
+                        brainContent
+                    } else {
+                        cronsContent
+                    }
+                }
+            }
+            .navigationTitle(segment == 0 ? "Cerveau" : "Automatisations")
+            .toolbar {
+                if segment == 0 {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            Task { await triggerIngest() }
+                        } label: {
+                            if ingesting {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                            }
+                        }
+                        .accessibilityLabel("Ingérer conversations")
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            showAddSheet = true
+                        } label: {
+                            Image(systemName: "plus")
+                        }
+                    }
+                }
+            }
+            .sheet(isPresented: $showAddSheet) {
+                AddMemorySheet { req in
+                    Task { await addMemory(req) }
+                }
+            }
+            .task(id: connection.isPaired) {
+                if connection.isPaired {
+                    await reloadAll()
+                }
+            }
+        }
+    }
+
+    private var brainContent: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Rechercher (FTS5)…", text: $query)
+                    .textFieldStyle(.plain)
+                    .onSubmit { Task { await loadMemories() } }
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                        Task { await loadMemories() }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .iosGlassCard(cornerRadius: 14)
+            .padding(.horizontal, 16)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(kinds, id: \.self) { kind in
+                        let count = kind == "all" ? stats.active : (stats.byKind[kind] ?? 0)
+                        Button {
+                            selectedKind = kind
+                            Task { await loadMemories() }
+                        } label: {
+                            Text("\(kind == "all" ? "Tous" : kind) (\(count))")
+                                .font(.caption.weight(selectedKind == kind ? .semibold : .regular))
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                        }
+                        .iosGlassPill(tint: selectedKind == kind ? IOSTheme.accent : nil)
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+
+            List {
+                Section {
+                    Button {
+                        Task { await triggerIngest() }
+                    } label: {
+                        HStack {
+                            Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                                .foregroundStyle(IOSTheme.accent)
+                            Text(ingesting ? "Ingestion lancée…" : "Ingérer conversations")
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            if ingesting { ProgressView() }
+                        }
+                    }
+                    .disabled(ingesting)
+                }
+
+                Section("Souvenirs") {
+                    ForEach(memories) { mem in
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack {
+                                Text(mem.kind)
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .iosGlassPill(tint: IOSTheme.accent)
+                                if !mem.subject.isEmpty {
+                                    Text(mem.subject)
+                                        .font(.subheadline.weight(.semibold))
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                            }
+                            Text(mem.content)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(4)
+                        }
+                        .padding(.vertical, 4)
+                        .swipeActions {
+                            Button(role: .destructive) {
+                                Task { await archiveMemory(mem.id) }
+                            } label: {
+                                Label("Archiver", systemImage: "archivebox")
+                            }
+                        }
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .refreshable {
+                await reloadAll()
+            }
+        }
+    }
+
+    private var cronsContent: some View {
+        List {
+            ForEach(crons) { cron in
+                HStack(spacing: 12) {
+                    Circle()
+                        .fill(cron.state == "error" ? IOSTheme.statusError : (cron.enabled ? IOSTheme.statusOK : .secondary))
+                        .frame(width: 9, height: 9)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(cron.name)
+                            .font(.subheadline.weight(.semibold))
+                        Text(cron.schedule)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                        if !cron.lastRun.isEmpty {
+                            Text("Dernier : \(cron.lastRun) · \(cron.lastStatus)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer()
+                    Button {
+                        Task { await runCron(cron.id) }
+                    } label: {
+                        Image(systemName: "play.fill")
+                            .font(.caption.weight(.semibold))
+                            .padding(9)
+                    }
+                    .iosGlassPill(tint: IOSTheme.accent)
+                    .buttonStyle(.plain)
+                }
+                .padding(.vertical, 4)
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .refreshable {
+            await loadCrons()
+        }
+    }
+
+    private func reloadAll() async {
+        async let s: () = loadStats()
+        async let m: () = loadMemories()
+        async let c: () = loadCrons()
+        _ = await (s, m, c)
+    }
+
+    private func loadStats() async {
+        guard let client = connection.client else { return }
+        if let s = try? await client.fetchBrainStats() { stats = s }
+    }
+
+    private func loadMemories() async {
+        guard let client = connection.client else { return }
+        do {
+            memories = try await client.fetchBrainMemories(
+                kind: selectedKind == "all" ? nil : selectedKind,
+                query: query,
+                limit: 200
+            )
+            errorMsg = nil
+        } catch {
+            errorMsg = error.localizedDescription
+        }
+    }
+
+    private func loadCrons() async {
+        guard let client = connection.client else { return }
+        do {
+            crons = try await client.fetchCrons()
+        } catch {
+            errorMsg = error.localizedDescription
+        }
+    }
+
+    private func addMemory(_ req: BrainMemoryCreateRequest) async {
+        guard let client = connection.client else { return }
+        do {
+            let res = try await client.addBrainMemory(req)
+            showToast(res.message)
+            IOSHaptics.success()
+            await reloadAll()
+        } catch {
+            errorMsg = error.localizedDescription
+            IOSHaptics.error()
+        }
+    }
+
+    private func archiveMemory(_ id: Int) async {
+        guard let client = connection.client else { return }
+        do {
+            _ = try await client.deleteBrainMemory(id: id)
+            memories.removeAll { $0.id == id }
+            showToast("Souvenir archivé")
+            await loadStats()
+        } catch {
+            errorMsg = error.localizedDescription
+        }
+    }
+
+    private func triggerIngest() async {
+        guard let client = connection.client else { return }
+        ingesting = true
+        defer { ingesting = false }
+        do {
+            let res = try await client.triggerBrainIngest()
+            showToast(res.message)
+            IOSHaptics.success()
+            try? await Task.sleep(for: .seconds(2))
+            await reloadAll()
+        } catch {
+            errorMsg = error.localizedDescription
+            IOSHaptics.error()
+        }
+    }
+
+    private func runCron(_ id: String) async {
+        guard let client = connection.client else { return }
+        do {
+            let res = try await client.runCron(id: id)
+            showToast(res.message)
+            IOSHaptics.success()
+        } catch {
+            errorMsg = error.localizedDescription
+            IOSHaptics.error()
+        }
+    }
+
+    private func showToast(_ text: String) {
+        toast = text
+        Task {
+            try? await Task.sleep(for: .seconds(2.8))
+            if toast == text { toast = nil }
+        }
+    }
+}
+
+private struct AddMemorySheet: View {
+    var onSave: (BrainMemoryCreateRequest) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var kind = "fact"
+    @State private var subject = ""
+    @State private var content = ""
+    @State private var tags = ""
+    @State private var importance = 6
+
+    private let kinds = ["fact", "infra", "procedure", "preference", "decision", "error_fix"]
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Picker("Catégorie", selection: $kind) {
+                    ForEach(kinds, id: \.self) { Text($0).tag($0) }
+                }
+                TextField("Sujet", text: $subject)
+                TextField("Contenu du souvenir", text: $content, axis: .vertical)
+                    .lineLimit(3...8)
+                TextField("Tags (séparés par des virgules)", text: $tags)
+                Stepper("Importance : \(importance)", value: $importance, in: 1...10)
+            }
+            .navigationTitle("Nouveau souvenir")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Annuler") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Enregistrer") {
+                        onSave(BrainMemoryCreateRequest(
+                            kind: kind,
+                            subject: subject,
+                            content: content,
+                            tags: tags,
+                            importance: importance
+                        ))
+                        dismiss()
+                    }
+                    .disabled(content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+    }
+}

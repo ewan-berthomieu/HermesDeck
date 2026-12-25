@@ -13,8 +13,14 @@ public final class BrainDatabase: @unchecked Sendable {
     }
 
     public static var defaultPath: String {
-        FileManager.default.homeDirectoryForCurrentUser
+        #if os(macOS)
+        return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".hermes/brain/brain.db").path
+        #else
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return docs.appendingPathComponent("brain.db").path
+        #endif
     }
 
     private func openConnection() -> OpaquePointer? {

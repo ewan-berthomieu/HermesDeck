@@ -300,4 +300,87 @@ final class CoreTests: XCTestCase {
             LaunchAgentLoginHelper.defaultLabel
         )
     }
+
+    func testSSEParserAndHermesEventMapping() {
+        var parser = SSEParser()
+        XCTAssertNil(parser.feed(line: ": keep-alive"))
+        XCTAssertNil(parser.feed(line: "event: message.delta"))
+        XCTAssertNil(parser.feed(line: #"data: {"event":"message.delta","delta":"Bon"}"#))
+        let f1 = parser.feed(line: "")
+        XCTAssertEqual(f1?.event, "message.delta")
+        XCTAssertEqual(HermesRunEventDTO.parse(frame: f1!), .messageDelta("Bon"))
+
+        // Session chat stream wrapped payload with _thinking
+        XCTAssertNil(parser.feed(line: #"data: {"event":"tool.progress","payload":{"tool_name":"_thinking","delta":"Analyse..."}}"#))
+        let f2 = parser.feed(line: "")
+        XCTAssertEqual(HermesRunEventDTO.parse(frame: f2!), .thinkingDelta("Analyse..."))
+
+        // Tool started & completed
+        XCTAssertNil(parser.feed(line: #"data: {"event":"tool.started","payload":{"tool_call_id":"tc_1","tool_name":"terminal","args":{"cmd":"ls"}}}"#))
+        let f3 = parser.feed(line: "")
+        if case .toolStarted(let id, let name, let args, _) = HermesRunEventDTO.parse(frame: f3!) {
+            XCTAssertEqual(id, "tc_1")
+            XCTAssertEqual(name, "terminal")
+            XCTAssertTrue(args.contains("ls"))
+        } else {
+            XCTFail("Expected toolStarted")
+        }
+
+        // Approval request
+        XCTAssertNil(parser.feed(line: #"data: {"event":"approval.request","run_id":"run_1","request_id":"req_9","command":"rm -rf /tmp/x","choices":["once","deny"]}"#))
+        let f4 = parser.feed(line: "")
+        if case .approvalRequest(let ap) = HermesRunEventDTO.parse(frame: f4!) {
+            XCTAssertEqual(ap.runId, "run_1")
+            XCTAssertEqual(ap.requestId, "req_9")
+            XCTAssertEqual(ap.choices, ["once", "deny"])
+        } else {
+            XCTFail("Expected approvalRequest")
+        }
+
+        // Run completed
+        XCTAssertNil(parser.feed(line: #"data: {"event":"run.completed","run_id":"run_1","session_id":"s_1","final_response":"Fait"}"#))
+        let f5 = parser.feed(line: "")
+        XCTAssertEqual(HermesRunEventDTO.parse(frame: f5!), .runCompleted(finalResponse: "Fait", sessionId: "s_1"))
+    }
+
+    func testRemoteProtocolRoundTripAndNetworkHelpers() throws {
+        let snap = DeckSnapshotDTO(
+            hostName: "TestMac",
+            cpuPercent: 12.5,
+            gpuPercent: 48.0,
+            gpuMemGB: 21.4,
+            ramUsedGB: 34.2,
+            ramTotalGB: 48.0,
+            powerWatts: 18.5,
+            batteryPercent: 90,
+            onAC: true,
+            bypassActive: true,
+            gatewayRunning: true,
+            splashHealthy: true,
+            activeModel: "muse-test",
+            gpuShare: 100,
+            decodeTokS: 120.5,
+            brainTotal: 379,
+            brainKindCounts: ["fact": 143],
+            cronCount: 5
+        )
+        let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
+        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
+        let data = try enc.encode(snap)
+        let decoded = try dec.decode(DeckSnapshotDTO.self, from: data)
+        XCTAssertEqual(decoded.hostName, "TestMac")
+        XCTAssertEqual(decoded.brainTotal, 379)
+        XCTAssertEqual(decoded.bypassActive, true)
+        XCTAssertEqual(decoded.gpuShare, 100)
+
+        XCTAssertTrue(CompanionNetworkHelpers.isVPNInterfaceName("utun5"))
+        XCTAssertFalse(CompanionNetworkHelpers.isVPNInterfaceName("en0"))
+        XCTAssertTrue(CompanionNetworkHelpers.isPrivateOrTunnelIPv4("10.20.30.40"))
+        XCTAssertTrue(CompanionNetworkHelpers.isPrivateOrTunnelIPv4("192.168.50.10"))
+        XCTAssertTrue(CompanionNetworkHelpers.isPrivateOrTunnelIPv4("100.80.1.2"))
+        XCTAssertFalse(CompanionNetworkHelpers.isPrivateOrTunnelIPv4("8.8.8.8"))
+        XCTAssertEqual(CompanionNetworkHelpers.profilePrefix("default"), "")
+        XCTAssertEqual(CompanionNetworkHelpers.profilePrefix("work"), "/p/work")
+        XCTAssertEqual(CompanionNetworkHelpers.normalizedBaseURL("10.20.30.40:8742/"), "http://10.20.30.40:8742")
+    }
 }

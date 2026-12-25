@@ -1,3 +1,4 @@
+#if os(macOS)
 import Foundation
 
 public final class MCPMemoryServer: @unchecked Sendable {
@@ -251,3 +252,4 @@ public final class MCPMemoryServer: @unchecked Sendable {
         return String(data: data, encoding: .utf8)
     }
 }
+#endif

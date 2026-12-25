@@ -75,6 +75,20 @@ final class DeckStore: ObservableObject {
     @Published var cronJobs: [CronJobItem] = []
     @Published var cronFilter: String = "all"
 
+    // Companion Server (iPhone VPN remote)
+    @Published var companionRunning = false
+    @Published var companionURL = "http://127.0.0.1:8742"
+    @Published var companionIsVPN = false
+    @Published var companionClientsCount = 0
+    @Published var companionBoundHosts: [String] = []
+    @Published var activePairingPayload: PairingPayload?
+    @Published var pairingExpiresAt: Date?
+
+    private lazy var companionAuth = CompanionAuth(hermesHome: hermesHome)
+    private lazy var companionServer = CompanionServer(auth: companionAuth, store: self)
+    private var lastTelemetryRefreshAt: Date?
+    private var pairingClearTask: DispatchWorkItem?
+
     // Activity & Config
     @Published var recentActions: [ActionItem] = []
     @Published var config = AppConfig()
@@ -411,6 +425,7 @@ final class DeckStore: ObservableObject {
                 defer { self.isRefreshingTelemetry = false }
 
                 self.prevCpuTicks = ticks
+                self.lastTelemetryRefreshAt = Date()
                 let t = self.telemetry
                 t.systemStats = SystemStats(cpuPercent: cpuPct, gpuPercent: gpuPct, ramUsedGB: ramUsed, ramTotalGB: ramTotal, gpuMemGB: gpuMem)
                 t.appendHistory(&t.cpuHistory, cpuPct)
@@ -776,5 +791,139 @@ final class DeckStore: ObservableObject {
             var err: NSDictionary?
             apple.executeAndReturnError(&err)
         }
+    }
+
+    // MARK: - Companion Server (iPhone VPN Remote)
+
+    func startCompanionIfEnabled() {
+        companionServer.onStatusUpdate = { [weak self] status in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.companionRunning = status.running
+                self.companionURL = status.primaryURL
+                self.companionIsVPN = status.isVPN
+                self.companionClientsCount = status.activeClients
+                self.companionBoundHosts = status.boundHosts
+            }
+        }
+        if config.companionEnabled {
+            companionServer.start(bindHost: config.companionBindHost, port: config.companionPort)
+        } else {
+            companionServer.stop()
+        }
+    }
+
+    func stopCompanion() {
+        companionServer.stop()
+    }
+
+    func setCompanionEnabled(_ enabled: Bool) {
+        config.companionEnabled = enabled
+        saveConfig()
+        if enabled {
+            companionServer.start(bindHost: config.companionBindHost, port: config.companionPort)
+            showToast("Compagnon iPhone activé")
+        } else {
+            companionServer.stop()
+            activePairingPayload = nil
+            pairingExpiresAt = nil
+            showToast("Compagnon iPhone désactivé")
+        }
+    }
+
+    func restartCompanion() {
+        guard config.companionEnabled else { return }
+        companionServer.start(bindHost: config.companionBindHost, port: config.companionPort)
+        showToast("Serveur compagnon redémarré")
+    }
+
+    func generatePairingQR() {
+        if !companionRunning {
+            setCompanionEnabled(true)
+        }
+        let detected = CompanionAuth.detectReachableHost(configuredBindHost: config.companionBindHost)
+        let url = "http://\(detected.host):\(config.companionPort)"
+        let (code, expires) = companionAuth.issuePairingCode(ttl: 60)
+        activePairingPayload = PairingPayload(
+            version: 1,
+            baseURL: url,
+            pairCode: code,
+            hostName: CompanionAuth.hostDisplayName()
+        )
+        pairingExpiresAt = expires
+        companionURL = url
+        companionIsVPN = detected.isVPN
+
+        pairingClearTask?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                if let exp = self.pairingExpiresAt, Date() >= exp {
+                    self.activePairingPayload = nil
+                    self.pairingExpiresAt = nil
+                }
+            }
+        }
+        pairingClearTask = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 61, execute: work)
+    }
+
+    func copyCompanionURL() {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(companionURL, forType: .string)
+        showToast("URL Compagnon copiée")
+    }
+
+    func revokeCompanionToken() {
+        companionAuth.revokeAndRegenerateToken()
+        activePairingPayload = nil
+        pairingExpiresAt = nil
+        pairingClearTask?.cancel()
+        showToast("Jeton révoqué — ré-appairez l'iPhone")
+    }
+
+    func refreshTelemetryIfStale(maxAge: TimeInterval) {
+        let stale = lastTelemetryRefreshAt.map { Date().timeIntervalSince($0) > maxAge } ?? true
+        if stale {
+            refreshTelemetry()
+        }
+    }
+
+    func buildDeckSnapshot(clientsCount: Int) -> DeckSnapshotDTO {
+        let t = telemetry
+        return DeckSnapshotDTO(
+            timestamp: Date(),
+            hostName: CompanionAuth.hostDisplayName(),
+            cpuPercent: t.systemStats.cpuPercent,
+            gpuPercent: t.systemStats.gpuPercent,
+            gpuMemGB: t.systemStats.gpuMemGB,
+            ramUsedGB: t.systemStats.ramUsedGB,
+            ramTotalGB: t.systemStats.ramTotalGB,
+            powerWatts: t.powerInfo.systemLoadWatts,
+            batteryPercent: t.powerInfo.percent,
+            onAC: t.powerInfo.onAC,
+            bypassActive: t.powerInfo.bypassActive,
+            thermalLabel: thermalLabel,
+            thermalWarning: thermalWarning,
+            gatewayRunning: gatewayRunning,
+            splashHealthy: splashHealthy,
+            splashUnloaded: splashUnloaded,
+            activeEngine: engineDisplayName,
+            activeModel: activeModelName,
+            maxContextLabel: maxContextLabel,
+            gpuShare: currentGpuShare,
+            decodeTokS: t.splashDecodeTokS,
+            prefillTokS: t.splashPrefillTokS,
+            ttftMs: t.splashTTFTMs,
+            itlMs: t.splashITLMS,
+            decodeAvgTokS: t.splashDecodeAvgTokS,
+            prefillAvgTokS: t.splashPrefillAvgTokS,
+            brainTotal: brainStats.active,
+            brainArchived: brainStats.archived,
+            brainKindCounts: brainStats.byKind,
+            cronCount: cronJobs.count,
+            companionClientsCount: clientsCount
+        )
     }
 }

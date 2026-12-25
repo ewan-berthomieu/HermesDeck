@@ -1,3 +1,4 @@
+#if os(macOS)
 import Foundation
 
 public enum LoginItemMethod: String, Equatable, Sendable {
@@ -120,3 +121,4 @@ public enum LaunchAgentLoginHelper {
             .replacingOccurrences(of: "'", with: "&apos;")
     }
 }
+#endif

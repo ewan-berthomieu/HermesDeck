@@ -1,0 +1,764 @@
+import Foundation
+import HermesDeckCore
+import Network
+
+/// Lightweight native HTTP/1.1 + zero-buffering SSE Companion Server.
+/// Binds strictly to 127.0.0.1 and the detected VPN/LAN IPv4 interface — NEVER 0.0.0.0.
+final class CompanionServer: @unchecked Sendable {
+    struct StatusSnapshot: Sendable {
+        let running: Bool
+        let boundHosts: [String]
+        let port: Int
+        let primaryURL: String
+        let isVPN: Bool
+        let activeClients: Int
+    }
+
+    private struct HTTPRequest: Sendable {
+        let method: String
+        let rawTarget: String
+        let path: String
+        let query: String
+        let queryItems: [String: String]
+        let headers: [String: String]
+        let body: Data
+    }
+
+    private let auth: CompanionAuth
+    private weak var store: DeckStore?
+    private let queue = DispatchQueue(label: "ai.hermes.deck.companion", qos: .userInitiated, attributes: .concurrent)
+    private let stateLock = NSLock()
+    private var listeners: [NWListener] = []
+    private var boundHosts: [String] = []
+    private var currentPort: Int = 8742
+    private var primaryURL: String = "http://127.0.0.1:8742"
+    private var isVPNPrimary: Bool = false
+    private var activeConnections: Int = 0
+    private var isRunning: Bool = false
+
+    private let proxySession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 30
+        cfg.timeoutIntervalForResource = 3600 * 6
+        cfg.waitsForConnectivity = false
+        return URLSession(configuration: cfg)
+    }()
+
+    private let encoder: JSONEncoder = {
+        let e = JSONEncoder()
+        e.dateEncodingStrategy = .iso8601
+        return e
+    }()
+
+    private let decoder: JSONDecoder = {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .iso8601
+        return d
+    }()
+
+    var onStatusUpdate: ((StatusSnapshot) -> Void)?
+
+    init(auth: CompanionAuth, store: DeckStore) {
+        self.auth = auth
+        self.store = store
+    }
+
+    // MARK: - Lifecycle
+
+    func start(bindHost: String, port: Int) {
+        stop()
+        let safePort = (1024...65535).contains(port) ? port : 8742
+        let detected = CompanionAuth.detectReachableHost(configuredBindHost: bindHost)
+
+        // Never bind 0.0.0.0 or ::
+        var targets: [String] = ["127.0.0.1"]
+        if detected.host != "127.0.0.1" && detected.host != "0.0.0.0" && detected.host != "::" {
+            targets.append(detected.host)
+        }
+
+        _ = auth.loadOrCreateToken()
+
+        var startedListeners: [NWListener] = []
+        var succeededHosts: [String] = []
+
+        for host in targets {
+            guard let nwPort = NWEndpoint.Port(rawValue: UInt16(safePort)) else { continue }
+            let tcp = NWProtocolTCP.Options()
+            tcp.noDelay = true
+            let params = NWParameters(tls: nil, tcp: tcp)
+            params.allowLocalEndpointReuse = true
+            params.requiredLocalEndpoint = .hostPort(host: .init(host), port: nwPort)
+
+            do {
+                let listener = try NWListener(using: params)
+                listener.newConnectionHandler = { [weak self] conn in
+                    self?.handleConnection(conn)
+                }
+                listener.stateUpdateHandler = { [weak self] state in
+                    if case .failed = state {
+                        self?.emitStatus()
+                    }
+                }
+                listener.start(queue: queue)
+                startedListeners.append(listener)
+                succeededHosts.append(host)
+            } catch {
+                // Skip host if interface is temporarily unavailable
+            }
+        }
+
+        let displayHost = succeededHosts.first(where: { $0 != "127.0.0.1" }) ?? "127.0.0.1"
+        stateLock.lock()
+        listeners = startedListeners
+        boundHosts = succeededHosts
+        currentPort = safePort
+        isVPNPrimary = detected.isVPN && displayHost == detected.host
+        primaryURL = "http://\(displayHost):\(safePort)"
+        isRunning = !startedListeners.isEmpty
+        stateLock.unlock()
+
+        emitStatus()
+    }
+
+    func stop() {
+        stateLock.lock()
+        let toCancel = listeners
+        listeners.removeAll()
+        boundHosts.removeAll()
+        isRunning = false
+        stateLock.unlock()
+
+        for listener in toCancel {
+            listener.cancel()
+        }
+        emitStatus()
+    }
+
+    func statusSnapshot() -> StatusSnapshot {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return StatusSnapshot(
+            running: isRunning,
+            boundHosts: boundHosts,
+            port: currentPort,
+            primaryURL: primaryURL,
+            isVPN: isVPNPrimary,
+            activeClients: activeConnections
+        )
+    }
+
+    private func emitStatus() {
+        onStatusUpdate?(statusSnapshot())
+    }
+
+    private func incrementClients(_ delta: Int) {
+        stateLock.lock()
+        activeConnections = max(0, activeConnections + delta)
+        stateLock.unlock()
+        emitStatus()
+    }
+
+    // MARK: - Connection & HTTP/1.1 Parser
+
+    private func handleConnection(_ conn: NWConnection) {
+        incrementClients(1)
+        let didDecrement = AtomicFlag()
+        let release: @Sendable () -> Void = { [weak self] in
+            guard let self else { return }
+            if didDecrement.setIfFalse() {
+                self.incrementClients(-1)
+            }
+        }
+
+        conn.stateUpdateHandler = { state in
+            switch state {
+            case .failed, .cancelled:
+                release()
+            default:
+                break
+            }
+        }
+        conn.start(queue: queue)
+        receiveHTTPRequest(conn: conn, buffer: Data(), expectedBodyLength: nil, headerEnd: nil, release: release)
+    }
+
+    private static let maxRequestBytes = 24 * 1024 * 1024 // 24 MB (allows base64 vision images)
+    private static let headerSeparator = Data([0x0D, 0x0A, 0x0D, 0x0A])
+
+    private func receiveHTTPRequest(
+        conn: NWConnection,
+        buffer existing: Data,
+        expectedBodyLength: Int?,
+        headerEnd: Int?,
+        release: @escaping @Sendable () -> Void
+    ) {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] chunk, _, isComplete, error in
+            guard let self else { conn.cancel(); release(); return }
+            var buf = existing
+            if let chunk, !chunk.isEmpty {
+                buf.append(chunk)
+            }
+            if buf.count > Self.maxRequestBytes {
+                self.sendJSON(conn: conn, status: 413, message: "Payload too large", release: release)
+                return
+            }
+
+            var hEnd = headerEnd
+            var contentLen = expectedBodyLength
+
+            if hEnd == nil, let range = buf.range(of: Self.headerSeparator) {
+                hEnd = range.upperBound
+                let headerData = buf.subdata(in: 0..<range.lowerBound)
+                if let headerStr = String(data: headerData, encoding: .utf8) {
+                    let lines = headerStr.components(separatedBy: "\r\n")
+                    var len = 0
+                    for line in lines.dropFirst() {
+                        if let colon = line.firstIndex(of: ":") {
+                            let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                            if key == "content-length" {
+                                let val = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                                len = Int(val) ?? 0
+                            }
+                        }
+                    }
+                    contentLen = max(0, len)
+                } else {
+                    self.sendJSON(conn: conn, status: 400, message: "Invalid headers", release: release)
+                    return
+                }
+            }
+
+            if let hEnd, let contentLen {
+                let totalNeeded = hEnd + contentLen
+                if buf.count >= totalNeeded {
+                    guard let req = Self.parseRequest(from: buf, headerEnd: hEnd, contentLength: contentLen) else {
+                        self.sendJSON(conn: conn, status: 400, message: "Malformed HTTP request", release: release)
+                        return
+                    }
+                    Task {
+                        await self.route(req, conn: conn, release: release)
+                    }
+                    return
+                }
+            }
+
+            if isComplete || error != nil {
+                conn.cancel()
+                release()
+                return
+            }
+
+            self.receiveHTTPRequest(conn: conn, buffer: buf, expectedBodyLength: contentLen, headerEnd: hEnd, release: release)
+        }
+    }
+
+    private static func parseRequest(from buf: Data, headerEnd: Int, contentLength: Int) -> HTTPRequest? {
+        let headerData = buf.subdata(in: 0..<(headerEnd - 4))
+        guard let headerStr = String(data: headerData, encoding: .utf8) else { return nil }
+        let lines = headerStr.components(separatedBy: "\r\n")
+        guard let requestLine = lines.first else { return nil }
+        let parts = requestLine.split(separator: " ", omittingEmptySubsequences: true)
+        guard parts.count >= 2 else { return nil }
+
+        let method = String(parts[0]).uppercased()
+        let rawTarget = String(parts[1])
+        let comps = URLComponents(string: "http://local" + rawTarget)
+        let path = comps?.path ?? rawTarget
+        let query = comps?.percentEncodedQuery ?? ""
+        var queryItems: [String: String] = [:]
+        for item in comps?.queryItems ?? [] {
+            queryItems[item.name] = item.value ?? ""
+        }
+
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+            if let colon = line.firstIndex(of: ":") {
+                let k = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                let v = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                headers[k] = v
+            }
+        }
+
+        let bodyEnd = min(buf.count, headerEnd + contentLength)
+        let body = contentLength > 0 ? buf.subdata(in: headerEnd..<bodyEnd) : Data()
+
+        return HTTPRequest(
+            method: method,
+            rawTarget: rawTarget,
+            path: path,
+            query: query,
+            queryItems: queryItems,
+            headers: headers,
+            body: body
+        )
+    }
+
+    // MARK: - Router
+
+    private func route(_ req: HTTPRequest, conn: NWConnection, release: @escaping @Sendable () -> Void) async {
+        // Public routes
+        if req.method == "GET" && req.path == "/api/ping" {
+            let payload: [String: Any] = [
+                "ok": true,
+                "hostName": CompanionAuth.hostDisplayName(),
+                "version": "2.3.0",
+            ]
+            sendJSONObject(conn: conn, status: 200, object: payload, release: release)
+            return
+        }
+
+        if req.method == "POST" && req.path == "/api/pair/exchange" {
+            guard let pairReq = try? decoder.decode(PairExchangeRequest.self, from: req.body) else {
+                sendJSON(conn: conn, status: 400, message: "Invalid pair payload", release: release)
+                return
+            }
+            guard auth.consumePairingCode(pairReq.pairCode) else {
+                sendJSON(conn: conn, status: 401, message: "Invalid or expired pairing code", release: release)
+                return
+            }
+            let resp = PairExchangeResponse(
+                token: auth.loadOrCreateToken(),
+                hostName: CompanionAuth.hostDisplayName(),
+                apiVersion: "1"
+            )
+            sendEncodable(conn: conn, status: 200, value: resp, release: release)
+            return
+        }
+
+        // Auth gate for all remaining routes
+        guard auth.validateBearer(req.headers["authorization"]) else {
+            sendJSON(conn: conn, status: 401, message: "Unauthorized", release: release)
+            return
+        }
+
+        // Reverse proxy for Hermes api_server (/api/hermes/*)
+        if req.path == "/api/hermes" || req.path.hasPrefix("/api/hermes/") {
+            await proxyToHermes(req, conn: conn, release: release)
+            return
+        }
+
+        guard let store else {
+            sendJSON(conn: conn, status: 503, message: "DeckStore unavailable", release: release)
+            return
+        }
+
+        switch (req.method, req.path) {
+        case ("GET", "/api/deck/snapshot"):
+            let snap = await MainActor.run { () -> DeckSnapshotDTO in
+                store.refreshTelemetryIfStale(maxAge: 3.0)
+                return store.buildDeckSnapshot(clientsCount: self.statusSnapshot().activeClients)
+            }
+            sendEncodable(conn: conn, status: 200, value: snap, release: release)
+
+        case ("POST", "/api/deck/gpu-share"):
+            guard let body = try? decoder.decode(GpuShareRequest.self, from: req.body) else {
+                sendJSON(conn: conn, status: 400, message: "Invalid percent", release: release)
+                return
+            }
+            let clamped = PowerPolicyEngine.clamp(body.percent)
+            await MainActor.run { store.setManualGpuShare(clamped) }
+            sendEncodable(conn: conn, status: 200, value: RemoteActionResponse(ok: true, message: "Plafond GPU : \(clamped)%"), release: release)
+
+        case ("POST", "/api/deck/splash/unload"):
+            let msg = await MainActor.run { () -> String in
+                store.toggleUnloadModel()
+                return store.splashUnloaded ? "Modèle déchargé" : "Chargement du modèle"
+            }
+            sendEncodable(conn: conn, status: 200, value: RemoteActionResponse(ok: true, message: msg), release: release)
+
+        case ("POST", "/api/deck/splash/restart"):
+            await MainActor.run { store.restartSplash() }
+            sendEncodable(conn: conn, status: 200, value: RemoteActionResponse(ok: true, message: "Redémarrage du moteur lancé"), release: release)
+
+        case ("POST", "/api/deck/gateway/toggle"):
+            let msg = await MainActor.run { () -> String in
+                let wasRunning = store.gatewayRunning
+                store.togglePauseGateway()
+                return wasRunning ? "Pause gateway demandée" : "Démarrage gateway demandé"
+            }
+            sendEncodable(conn: conn, status: 200, value: RemoteActionResponse(ok: true, message: msg), release: release)
+
+        case ("POST", "/api/deck/gateway/restart"):
+            await MainActor.run { store.restartGateway() }
+            sendEncodable(conn: conn, status: 200, value: RemoteActionResponse(ok: true, message: "Redémarrage gateway demandé"), release: release)
+
+        case ("GET", "/api/brain/stats"):
+            let stats = await MainActor.run { BrainStatsDTO(from: store.brainDB.stats()) }
+            sendEncodable(conn: conn, status: 200, value: stats, release: release)
+
+        case ("GET", "/api/brain/memories"):
+            let kindRaw = req.queryItems["kind"]
+            let kind = (kindRaw?.isEmpty == false && kindRaw != "all") ? kindRaw : nil
+            let query = req.queryItems["q"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let limit = min(500, max(1, Int(req.queryItems["limit"] ?? "") ?? 200))
+            let items = await MainActor.run { () -> [BrainMemoryDTO] in
+                let raw = query.isEmpty
+                    ? store.brainDB.listMemories(kind: kind, limit: limit)
+                    : store.brainDB.search(query: query, kind: kind, limit: limit)
+                return raw.map { BrainMemoryDTO(from: $0) }
+            }
+            sendEncodable(conn: conn, status: 200, value: items, release: release)
+
+        case ("POST", "/api/brain/memories"):
+            guard let body = try? decoder.decode(BrainMemoryCreateRequest.self, from: req.body),
+                  !body.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                sendJSON(conn: conn, status: 400, message: "Missing content", release: release)
+                return
+            }
+            let createdId = await MainActor.run { () -> Int64? in
+                let id = store.brainDB.remember(
+                    content: body.content,
+                    kind: body.kind,
+                    subject: body.subject,
+                    tags: body.tags,
+                    importance: body.importance,
+                    source: "iphone"
+                )
+                store.refreshAll(force: true)
+                return id
+            }
+            if let createdId {
+                sendEncodable(conn: conn, status: 201, value: RemoteActionResponse(ok: true, message: "Souvenir #\(createdId) enregistré"), release: release)
+            } else {
+                sendEncodable(conn: conn, status: 500, value: RemoteActionResponse(ok: false, message: "Erreur SQLite"), release: release)
+            }
+
+        case ("POST", "/api/brain/ingest"):
+            await MainActor.run { store.runConversationIngest() }
+            sendEncodable(conn: conn, status: 200, value: RemoteActionResponse(ok: true, message: "Ingestion des conversations lancée"), release: release)
+
+        case ("GET", "/api/crons"):
+            let crons = await MainActor.run { store.cronJobs.map { CronJobDTO(from: $0) } }
+            sendEncodable(conn: conn, status: 200, value: crons, release: release)
+
+        case ("POST", "/api/share"):
+            guard let body = try? decoder.decode(ShareInboxRequest.self, from: req.body) else {
+                sendJSON(conn: conn, status: 400, message: "Invalid share payload", release: release)
+                return
+            }
+            let parts = [body.title, body.text, body.url].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            let combined = parts.joined(separator: "\n")
+            guard !combined.isEmpty else {
+                sendJSON(conn: conn, status: 400, message: "Empty share payload", release: release)
+                return
+            }
+            let id = await MainActor.run { () -> Int64? in
+                let r = store.brainDB.remember(
+                    content: combined,
+                    kind: "fact",
+                    subject: body.title?.isEmpty == false ? body.title! : "Partage iPhone",
+                    tags: "iphone,share",
+                    importance: 6,
+                    source: "iphone_share"
+                )
+                store.refreshAll(force: true)
+                return r
+            }
+            sendEncodable(conn: conn, status: 201, value: RemoteActionResponse(ok: id != nil, message: id != nil ? "Partagé (#\(id!))" : "Erreur"), release: release)
+
+        default:
+            if req.method == "DELETE", req.path.hasPrefix("/api/brain/memories/") {
+                let idStr = String(req.path.dropFirst("/api/brain/memories/".count))
+                guard let id = Int(idStr) else {
+                    sendJSON(conn: conn, status: 400, message: "Invalid memory id", release: release)
+                    return
+                }
+                let ok = await MainActor.run { () -> Bool in
+                    let res = store.brainDB.forget(id: id)
+                    store.refreshAll(force: true)
+                    return res
+                }
+                sendEncodable(conn: conn, status: 200, value: RemoteActionResponse(ok: ok, message: ok ? "Archivé" : "Introuvable"), release: release)
+                return
+            }
+            if req.method == "POST", req.path.hasPrefix("/api/crons/"), req.path.hasSuffix("/run") {
+                let stripped = String(req.path.dropFirst("/api/crons/".count).dropLast("/run".count))
+                let job = await MainActor.run { store.cronJobs.first(where: { $0.id == stripped }) }
+                guard let job else {
+                    sendJSON(conn: conn, status: 404, message: "Cron introuvable", release: release)
+                    return
+                }
+                await MainActor.run { store.runCronNow(job) }
+                sendEncodable(conn: conn, status: 200, value: RemoteActionResponse(ok: true, message: "Cron \(job.name) lancé"), release: release)
+                return
+            }
+            sendJSON(conn: conn, status: 404, message: "Route not found", release: release)
+        }
+    }
+
+    // MARK: - Zero-Buffering Reverse Proxy to Hermes api_server
+
+    private func proxyToHermes(_ req: HTTPRequest, conn: NWConnection, release: @escaping @Sendable () -> Void) async {
+        guard let apiKey = auth.readHermesAPIKey() else {
+            sendJSON(conn: conn, status: 502, message: "Hermes API_SERVER_KEY unavailable", release: release)
+            return
+        }
+        let apiPort = auth.readHermesAPIPort()
+        var subPath = String(req.path.dropFirst("/api/hermes".count))
+        if subPath.isEmpty { subPath = "/" }
+        let targetStr = "http://127.0.0.1:\(apiPort)\(subPath)" + (req.query.isEmpty ? "" : "?\(req.query)")
+        guard let url = URL(string: targetStr) else {
+            sendJSON(conn: conn, status: 400, message: "Invalid proxy URL", release: release)
+            return
+        }
+
+        var upstream = URLRequest(url: url)
+        upstream.httpMethod = req.method
+        upstream.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        if let ct = req.headers["content-type"] {
+            upstream.setValue(ct, forHTTPHeaderField: "Content-Type")
+        }
+        if let accept = req.headers["accept"] {
+            upstream.setValue(accept, forHTTPHeaderField: "Accept")
+        }
+        if !req.body.isEmpty && req.method != "GET" && req.method != "HEAD" {
+            upstream.httpBody = req.body
+        }
+
+        let isLikelySSE = (req.headers["accept"]?.lowercased().contains("text/event-stream") == true)
+            || subPath.hasSuffix("/events")
+            || subPath.hasSuffix("/chat/stream")
+
+        if isLikelySSE {
+            await proxySSEStream(upstream: upstream, subPath: subPath, conn: conn, release: release)
+            return
+        }
+
+        do {
+            let (data, resp) = try await proxySession.data(for: upstream)
+            let http = resp as? HTTPURLResponse
+            let status = http?.statusCode ?? 502
+            let contentType = http?.value(forHTTPHeaderField: "Content-Type") ?? "application/json"
+            sendRawResponse(conn: conn, status: status, contentType: contentType, body: data, release: release)
+        } catch {
+            sendJSON(conn: conn, status: 502, message: "Upstream error: \(error.localizedDescription)", release: release)
+        }
+    }
+
+    private final class AtomicFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        func set() {
+            lock.lock(); value = true; lock.unlock()
+        }
+        func setIfFalse() -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            if value { return false }
+            value = true
+            return true
+        }
+        func get() -> Bool {
+            lock.lock(); defer { lock.unlock() }; return value
+        }
+    }
+
+    private func proxySSEStream(
+        upstream: URLRequest,
+        subPath: String,
+        conn: NWConnection,
+        release: @escaping @Sendable () -> Void
+    ) async {
+        let startTime = Date()
+        let runIdFromPath = Self.extractRunId(from: subPath)
+        let clientDisconnected = AtomicFlag()
+
+        conn.stateUpdateHandler = { state in
+            switch state {
+            case .failed, .cancelled:
+                clientDisconnected.set()
+                release()
+            default:
+                break
+            }
+        }
+
+        do {
+            let (bytes, resp) = try await proxySession.bytes(for: upstream)
+            guard let http = resp as? HTTPURLResponse else {
+                sendJSON(conn: conn, status: 502, message: "Invalid SSE upstream response", release: release)
+                return
+            }
+
+            let status = http.statusCode
+            let reason = HTTPURLResponse.localizedString(forStatusCode: status)
+            let ct = http.value(forHTTPHeaderField: "Content-Type") ?? "text/event-stream; charset=utf-8"
+
+            if status >= 400 {
+                var errBytes: [UInt8] = []
+                for try await b in bytes {
+                    errBytes.append(b)
+                    if errBytes.count >= 8192 { break }
+                }
+                sendRawResponse(conn: conn, status: status, contentType: ct, body: Data(errBytes), release: release)
+                return
+            }
+
+            let head = "HTTP/1.1 \(status) \(reason)\r\n"
+                + "Content-Type: \(ct)\r\n"
+                + "Cache-Control: no-cache\r\n"
+                + "Connection: close\r\n"
+                + "X-Accel-Buffering: no\r\n\r\n"
+            await sendChunkAsync(conn: conn, data: Data(head.utf8))
+
+            var parser = SSEParser()
+            var lineBytes: [UInt8] = []
+            lineBytes.reserveCapacity(512)
+            var outBuffer = Data()
+            outBuffer.reserveCapacity(1024)
+
+            for try await b in bytes {
+                if clientDisconnected.get() {
+                    // Keep watching SSE lightly ONLY for HA push notification hooks on long runs
+                    if b == 0x0A {
+                        let line = String(decoding: lineBytes, as: UTF8.self)
+                        lineBytes.removeAll(keepingCapacity: true)
+                        if let frame = parser.feed(line: line) {
+                            handlePushHook(frame: frame, runIdFallback: runIdFromPath, elapsed: Date().timeIntervalSince(startTime), disconnected: true)
+                        }
+                    } else {
+                        lineBytes.append(b)
+                    }
+                    continue
+                }
+
+                outBuffer.append(b)
+                if b == 0x0A {
+                    let line = String(decoding: lineBytes, as: UTF8.self)
+                    lineBytes.removeAll(keepingCapacity: true)
+                    if let frame = parser.feed(line: line) {
+                        handlePushHook(frame: frame, runIdFallback: runIdFromPath, elapsed: Date().timeIntervalSince(startTime), disconnected: false)
+                    }
+                    // Flush every line immediately (zero buffering over WireGuard!)
+                    if !outBuffer.isEmpty {
+                        await sendChunkAsync(conn: conn, data: outBuffer)
+                        outBuffer.removeAll(keepingCapacity: true)
+                    }
+                } else {
+                    lineBytes.append(b)
+                    if outBuffer.count >= 1024 {
+                        await sendChunkAsync(conn: conn, data: outBuffer)
+                        outBuffer.removeAll(keepingCapacity: true)
+                    }
+                }
+            }
+
+            if !outBuffer.isEmpty && !clientDisconnected.get() {
+                await sendChunkAsync(conn: conn, data: outBuffer)
+            }
+            if !clientDisconnected.get() {
+                conn.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
+                    conn.cancel()
+                    release()
+                })
+            } else {
+                release()
+            }
+        } catch {
+            if !clientDisconnected.get() {
+                sendJSON(conn: conn, status: 502, message: "SSE proxy failed", release: release)
+            } else {
+                release()
+            }
+        }
+    }
+
+    private func sendChunkAsync(conn: NWConnection, data: Data) async {
+        await withCheckedContinuation { continuation in
+            conn.send(content: data, completion: .contentProcessed { _ in
+                continuation.resume()
+            })
+        }
+    }
+
+    // MARK: - Non-blocking Home Assistant iPhone Push Hook
+
+    private func handlePushHook(frame: SSEFrame, runIdFallback: String?, elapsed: TimeInterval, disconnected: Bool) {
+        let evt = HermesRunEventDTO.parse(frame: frame)
+        switch evt {
+        case .approvalRequest(let ap):
+            let rid = ap.runId.isEmpty ? (runIdFallback ?? "") : ap.runId
+            let sub = rid.isEmpty ? "Approbation" : "hermesdeck://run/\(rid)"
+            let body = ap.command.isEmpty ? (ap.description.isEmpty ? "Action agent en attente" : ap.description) : ap.command
+            fireMacNotify(title: "HermesDeck — Approbation requise", message: String(body.prefix(160)), subtitle: sub)
+
+        case .runCompleted:
+            if disconnected || elapsed >= 15.0 {
+                let rid = runIdFallback ?? ""
+                let sub = rid.isEmpty ? "Tâche terminée" : "hermesdeck://run/\(rid)"
+                fireMacNotify(title: "HermesDeck — Tâche terminée", message: "Votre agent a terminé sa réponse.", subtitle: sub)
+            }
+
+        case .runFailed(let msg):
+            if disconnected || elapsed >= 10.0 {
+                let rid = runIdFallback ?? ""
+                let sub = rid.isEmpty ? "Erreur" : "hermesdeck://run/\(rid)"
+                fireMacNotify(title: "HermesDeck — Erreur run", message: String(msg.prefix(160)), subtitle: sub)
+            }
+
+        default:
+            break
+        }
+    }
+
+    private func fireMacNotify(title: String, message: String, subtitle: String) {
+        let bin = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/mac-notify").path
+        guard FileManager.default.isExecutableFile(atPath: bin) else { return }
+        DispatchQueue.global(qos: .utility).async {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: bin)
+            p.arguments = [title, message, subtitle]
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            try? p.run()
+        }
+    }
+
+    private static func extractRunId(from subPath: String) -> String? {
+        // Matches /v1/runs/{id}/events or /p/{profile}/v1/runs/{id}/events
+        let comps = subPath.split(separator: "/").map(String.init)
+        if let idx = comps.firstIndex(of: "runs"), idx + 1 < comps.count {
+            return comps[idx + 1]
+        }
+        return nil
+    }
+
+    // MARK: - HTTP Response Helpers
+
+    private func sendEncodable<T: Encodable>(conn: NWConnection, status: Int, value: T, release: @escaping @Sendable () -> Void) {
+        guard let data = try? encoder.encode(value) else {
+            sendJSON(conn: conn, status: 500, message: "Encoding failed", release: release)
+            return
+        }
+        sendRawResponse(conn: conn, status: status, contentType: "application/json; charset=utf-8", body: data, release: release)
+    }
+
+    private func sendJSONObject(conn: NWConnection, status: Int, object: [String: Any], release: @escaping @Sendable () -> Void) {
+        let data = (try? JSONSerialization.data(withJSONObject: object)) ?? Data("{}".utf8)
+        sendRawResponse(conn: conn, status: status, contentType: "application/json; charset=utf-8", body: data, release: release)
+    }
+
+    private func sendJSON(conn: NWConnection, status: Int, message: String, release: @escaping @Sendable () -> Void) {
+        let resp = RemoteActionResponse(ok: (200..<300).contains(status), message: message)
+        sendEncodable(conn: conn, status: status, value: resp, release: release)
+    }
+
+    private func sendRawResponse(
+        conn: NWConnection,
+        status: Int,
+        contentType: String,
+        body: Data,
+        release: @escaping @Sendable () -> Void
+    ) {
+        let reason = HTTPURLResponse.localizedString(forStatusCode: status)
+        let head = "HTTP/1.1 \(status) \(reason)\r\n"
+            + "Content-Type: \(contentType)\r\n"
+            + "Content-Length: \(body.count)\r\n"
+            + "Connection: close\r\n\r\n"
+        var payload = Data(head.utf8)
+        payload.append(body)
+        conn.send(content: payload, completion: .contentProcessed { _ in
+            conn.cancel()
+            release()
+        })
+    }
+}

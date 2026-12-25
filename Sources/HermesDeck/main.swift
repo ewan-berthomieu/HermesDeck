@@ -61,8 +61,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         }
         store.refreshAll(force: true)
         store.refreshTelemetry()
+        store.startCompanionIfEnabled()
         updateStatusIcon()
         updateTimers()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        store.stopCompanion()
     }
 
     private func updateTimers() {

@@ -1,0 +1,367 @@
+import Foundation
+import HermesDeckCore
+import UIKit
+
+@MainActor
+final class ChatViewModel: ObservableObject {
+    @Published var sessions: [HermesSessionDTO] = []
+    @Published var activeSession: HermesSessionDTO?
+    @Published var messages: [HermesMessageDTO] = []
+    @Published var runs: [HermesRunDTO] = []
+
+    @Published var draftText: String = ""
+    @Published var steerText: String = ""
+    @Published var reasoningEffort: String = "low"
+    @Published var attachedImage: UIImage?
+    @Published var isStreaming: Bool = false
+    @Published var activeRunId: String?
+    @Published var pendingApproval: HermesApprovalDTO?
+    @Published var commentary: String = ""
+    @Published var errorMessage: String?
+
+    private var streamTask: Task<Void, Never>?
+    private weak var connection: ConnectionManager?
+
+    func bind(connection: ConnectionManager) {
+        self.connection = connection
+    }
+
+    // MARK: - Sessions
+
+    func loadSessions() async {
+        guard let conn = connection, let client = conn.client else { return }
+        do {
+            let list = try await client.listSessions(profile: conn.activeProfile, limit: 50)
+            sessions = list
+            if activeSession == nil, let first = list.first {
+                await selectSession(first)
+            }
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func selectSession(_ session: HermesSessionDTO) async {
+        activeSession = session
+        commentary = ""
+        pendingApproval = nil
+        guard let conn = connection, let client = conn.client else { return }
+        do {
+            messages = try await client.fetchSessionMessages(sessionId: session.id, profile: conn.activeProfile)
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func createNewSession(title: String? = nil) async {
+        guard let conn = connection, let client = conn.client else { return }
+        do {
+            let created = try await client.createSession(title: title, profile: conn.activeProfile)
+            sessions.insert(created, at: 0)
+            activeSession = created
+            messages = []
+            commentary = ""
+            pendingApproval = nil
+            IOSHaptics.light()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func deleteSession(_ session: HermesSessionDTO) async {
+        guard let conn = connection, let client = conn.client else { return }
+        do {
+            try await client.deleteSession(sessionId: session.id, profile: conn.activeProfile)
+            sessions.removeAll { $0.id == session.id }
+            if activeSession?.id == session.id {
+                activeSession = sessions.first
+                if let next = activeSession {
+                    await selectSession(next)
+                } else {
+                    messages = []
+                }
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func openSessionById(_ sessionId: String) async {
+        if let found = sessions.first(where: { $0.id == sessionId }) {
+            await selectSession(found)
+        } else {
+            let temp = HermesSessionDTO(id: sessionId, title: "Session \(sessionId.prefix(8))", profile: connection?.activeProfile ?? "default")
+            await selectSession(temp)
+        }
+    }
+
+    // MARK: - Send & Stream Durable Run
+
+    func sendMessage(voice: VoiceController? = nil) {
+        let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let img = attachedImage
+        guard !text.isEmpty || img != nil else { return }
+        guard let conn = connection, let client = conn.client else { return }
+
+        draftText = ""
+        attachedImage = nil
+        errorMessage = nil
+        commentary = ""
+
+        let imageDataURL = img.flatMap { Self.encodeImageForVision($0) }
+        let userMsg = HermesMessageDTO(role: "user", content: text.isEmpty ? "Analyse cette image." : text, hasImage: imageDataURL != nil)
+        messages.append(userMsg)
+
+        let assistantId = UUID().uuidString
+        messages.append(HermesMessageDTO(id: assistantId, role: "assistant", content: ""))
+
+        streamTask?.cancel()
+        isStreaming = true
+        IOSHaptics.light()
+
+        streamTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                if self.activeSession == nil {
+                    let created = try await client.createSession(title: String(text.prefix(40)), profile: conn.activeProfile)
+                    self.sessions.insert(created, at: 0)
+                    self.activeSession = created
+                }
+                guard let sessionId = self.activeSession?.id else { return }
+
+                let runId = try await client.startRun(
+                    sessionId: sessionId,
+                    input: text,
+                    imageDataURL: imageDataURL,
+                    reasoningEffort: self.reasoningEffort,
+                    profile: conn.activeProfile
+                )
+                self.activeRunId = runId
+                self.upsertRun(HermesRunDTO(
+                    runId: runId,
+                    sessionId: sessionId,
+                    status: "running",
+                    model: "",
+                    profile: conn.activeProfile,
+                    lastEvent: "run.started",
+                    startedAt: Date()
+                ))
+
+                let stream = await client.streamRunEvents(runId: runId, profile: conn.activeProfile)
+                for try await event in stream {
+                    self.handleEvent(event, assistantId: assistantId, runId: runId, voice: voice)
+                }
+                self.finishStreaming(runId: runId, status: "completed")
+            } catch {
+                if !Task.isCancelled {
+                    self.errorMessage = error.localizedDescription
+                    if let rid = self.activeRunId {
+                        self.finishStreaming(runId: rid, status: "failed")
+                    } else {
+                        self.isStreaming = false
+                    }
+                    IOSHaptics.error()
+                }
+            }
+        }
+    }
+
+    func reconnectRun(runId: String) {
+        guard let conn = connection, let client = conn.client else { return }
+        streamTask?.cancel()
+        isStreaming = true
+        activeRunId = runId
+        let assistantId = UUID().uuidString
+        messages.append(HermesMessageDTO(id: assistantId, role: "assistant", content: ""))
+
+        streamTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let stream = await client.streamRunEvents(runId: runId, profile: conn.activeProfile)
+                for try await event in stream {
+                    self.handleEvent(event, assistantId: assistantId, runId: runId, voice: nil)
+                }
+                self.finishStreaming(runId: runId, status: "completed")
+            } catch {
+                if !Task.isCancelled {
+                    self.errorMessage = error.localizedDescription
+                    self.finishStreaming(runId: runId, status: "failed")
+                }
+            }
+        }
+    }
+
+    func steerActiveRun() {
+        let msg = steerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !msg.isEmpty, let runId = activeRunId, let conn = connection, let client = conn.client else { return }
+        steerText = ""
+        Task {
+            do {
+                try await client.steerRun(runId: runId, message: msg, profile: conn.activeProfile)
+                IOSHaptics.success()
+            } catch {
+                errorMessage = error.localizedDescription
+                IOSHaptics.error()
+            }
+        }
+    }
+
+    func respondApproval(_ approval: HermesApprovalDTO, choice: String) {
+        guard let conn = connection, let client = conn.client else { return }
+        Task {
+            do {
+                try await client.respondApproval(runId: approval.runId, requestId: approval.requestId, choice: choice, profile: conn.activeProfile)
+                pendingApproval = nil
+                updateRunStatus(approval.runId, status: "running", approval: nil, lastEvent: "approval.responded")
+                IOSHaptics.success()
+            } catch {
+                errorMessage = error.localizedDescription
+                IOSHaptics.error()
+            }
+        }
+    }
+
+    func stopActiveRun() {
+        guard let runId = activeRunId, let conn = connection, let client = conn.client else {
+            streamTask?.cancel()
+            isStreaming = false
+            return
+        }
+        streamTask?.cancel()
+        Task {
+            try? await client.stopRun(runId: runId, profile: conn.activeProfile)
+            finishStreaming(runId: runId, status: "cancelled")
+            IOSHaptics.warning()
+        }
+    }
+
+    // MARK: - Event Handling
+
+    private func handleEvent(_ event: HermesRunEventDTO, assistantId: String, runId: String, voice: VoiceController?) {
+        guard let idx = messages.firstIndex(where: { $0.id == assistantId }) else { return }
+
+        switch event {
+        case .runStarted:
+            updateRunStatus(runId, status: "running", lastEvent: "run.started")
+
+        case .messageDelta(let delta):
+            messages[idx].content += delta
+
+        case .thinkingDelta(let delta):
+            messages[idx].reasoning += delta
+
+        case .commentary(let text):
+            commentary = text
+
+        case .toolStarted(let id, let name, let args, let preview):
+            if let ti = messages[idx].toolCalls.firstIndex(where: { $0.id == id }) {
+                messages[idx].toolCalls[ti].status = .running
+                if !preview.isEmpty { messages[idx].toolCalls[ti].resultPreview = preview }
+            } else {
+                messages[idx].toolCalls.append(HermesToolCallDTO(id: id, name: name, argsPreview: args, resultPreview: preview, status: .running))
+            }
+            updateRunStatus(runId, status: "running", lastEvent: "tool: \(name)")
+
+        case .toolCompleted(let id, let name, let preview):
+            if let ti = messages[idx].toolCalls.firstIndex(where: { $0.id == id }) {
+                messages[idx].toolCalls[ti].status = .completed
+                messages[idx].toolCalls[ti].resultPreview = preview
+            } else {
+                messages[idx].toolCalls.append(HermesToolCallDTO(id: id, name: name, resultPreview: preview, status: .completed))
+            }
+
+        case .toolFailed(let id, let name, let preview):
+            if let ti = messages[idx].toolCalls.firstIndex(where: { $0.id == id }) {
+                messages[idx].toolCalls[ti].status = .failed
+                messages[idx].toolCalls[ti].resultPreview = preview
+            } else {
+                messages[idx].toolCalls.append(HermesToolCallDTO(id: id, name: name, resultPreview: preview, status: .failed))
+            }
+
+        case .subagentStart(let name):
+            commentary = "Sous-agent : \(name)"
+
+        case .subagentComplete:
+            commentary = ""
+
+        case .approvalRequest(var ap):
+            if ap.runId.isEmpty { ap.runId = runId }
+            pendingApproval = ap
+            updateRunStatus(runId, status: "waiting_approval", approval: ap, lastEvent: "approval.request")
+            IOSHaptics.warning()
+
+        case .approvalResponded:
+            pendingApproval = nil
+
+        case .runCompleted(let finalResp, _):
+            if let finalResp, !finalResp.isEmpty, messages[idx].content.isEmpty {
+                messages[idx].content = finalResp
+            }
+            voice?.speakIfEnabled(messages[idx].content)
+            finishStreaming(runId: runId, status: "completed")
+            IOSHaptics.success()
+
+        case .runFailed(let msg):
+            if messages[idx].content.isEmpty {
+                messages[idx].content = "⚠️ Erreur : \(msg)"
+            }
+            errorMessage = msg
+            finishStreaming(runId: runId, status: "failed")
+            IOSHaptics.error()
+
+        case .runCancelled:
+            finishStreaming(runId: runId, status: "cancelled")
+
+        default:
+            break
+        }
+    }
+
+    private func finishStreaming(runId: String, status: String) {
+        isStreaming = false
+        commentary = ""
+        if activeRunId == runId {
+            activeRunId = nil
+        }
+        updateRunStatus(runId, status: status, lastEvent: status)
+    }
+
+    private func upsertRun(_ run: HermesRunDTO) {
+        if let idx = runs.firstIndex(where: { $0.runId == run.runId }) {
+            runs[idx] = run
+        } else {
+            runs.insert(run, at: 0)
+            if runs.count > 40 { runs.removeLast(runs.count - 40) }
+        }
+    }
+
+    private func updateRunStatus(_ runId: String, status: String, approval: HermesApprovalDTO? = nil, lastEvent: String) {
+        if let idx = runs.firstIndex(where: { $0.runId == runId }) {
+            runs[idx].status = status
+            runs[idx].lastEvent = lastEvent
+            if status != "waiting_approval" {
+                runs[idx].pendingApproval = nil
+            } else if let approval {
+                runs[idx].pendingApproval = approval
+            }
+        }
+    }
+
+    // MARK: - Vision JPEG Resize (<= 1280px)
+
+    private static func encodeImageForVision(_ image: UIImage) -> String? {
+        let maxDim: CGFloat = 1280
+        let size = image.size
+        let scale = min(1.0, maxDim / max(size.width, size.height))
+        let target = CGSize(width: size.width * scale, height: size.height * scale)
+
+        let renderer = UIGraphicsImageRenderer(size: target)
+        let resized = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
+        }
+        guard let jpeg = resized.jpegData(compressionQuality: 0.78) else { return nil }
+        return "data:image/jpeg;base64,\(jpeg.base64EncodedString())"
+    }
+}
