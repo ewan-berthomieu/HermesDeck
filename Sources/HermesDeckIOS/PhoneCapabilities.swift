@@ -5,13 +5,24 @@ import Foundation
 import HermesDeckCore
 import UIKit
 
+enum PhonePermissionState: Equatable {
+    case notDetermined
+    case authorized
+    case denied
+}
+
 @MainActor
 final class PhoneCapabilities: NSObject, ObservableObject, CLLocationManagerDelegate {
-    @Published var calendarAuthorized = false
-    @Published var remindersAuthorized = false
-    @Published var contactsAuthorized = false
-    @Published var locationAuthorized = false
+    @Published var calendarState: PhonePermissionState = .notDetermined
+    @Published var remindersState: PhonePermissionState = .notDetermined
+    @Published var contactsState: PhonePermissionState = .notDetermined
+    @Published var locationState: PhonePermissionState = .notDetermined
     @Published var allowedShortcuts: [String] = []
+
+    var calendarAuthorized: Bool { calendarState == .authorized }
+    var remindersAuthorized: Bool { remindersState == .authorized }
+    var contactsAuthorized: Bool { contactsState == .authorized }
+    var locationAuthorized: Bool { locationState == .authorized }
 
     private let eventStore = EKEventStore()
     private let contactStore = CNContactStore()
@@ -28,11 +39,31 @@ final class PhoneCapabilities: NSObject, ObservableObject, CLLocationManagerDele
     }
 
     func refreshPermissionStates() {
-        calendarAuthorized = EKEventStore.authorizationStatus(for: .event) == .fullAccess
-        remindersAuthorized = EKEventStore.authorizationStatus(for: .reminder) == .fullAccess
-        contactsAuthorized = CNContactStore.authorizationStatus(for: .contacts) == .authorized
-        let locStatus = locationManager.authorizationStatus
-        locationAuthorized = (locStatus == .authorizedWhenInUse || locStatus == .authorizedAlways)
+        switch EKEventStore.authorizationStatus(for: .event) {
+        case .fullAccess: calendarState = .authorized
+        case .notDetermined: calendarState = .notDetermined
+        default: calendarState = .denied
+        }
+        switch EKEventStore.authorizationStatus(for: .reminder) {
+        case .fullAccess: remindersState = .authorized
+        case .notDetermined: remindersState = .notDetermined
+        default: remindersState = .denied
+        }
+        switch CNContactStore.authorizationStatus(for: .contacts) {
+        case .authorized: contactsState = .authorized
+        case .notDetermined: contactsState = .notDetermined
+        default: contactsState = .denied
+        }
+        switch locationManager.authorizationStatus {
+        case .authorizedWhenInUse, .authorizedAlways: locationState = .authorized
+        case .notDetermined: locationState = .notDetermined
+        default: locationState = .denied
+        }
+    }
+
+    func openAppSettings() {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
     }
 
     var activeCapabilities: [String] {
@@ -47,21 +78,41 @@ final class PhoneCapabilities: NSObject, ObservableObject, CLLocationManagerDele
     // MARK: - Permissions
 
     func requestCalendarAccess() async {
+        refreshPermissionStates()
+        if calendarState == .denied {
+            openAppSettings()
+            return
+        }
         _ = try? await eventStore.requestFullAccessToEvents()
         refreshPermissionStates()
     }
 
     func requestRemindersAccess() async {
+        refreshPermissionStates()
+        if remindersState == .denied {
+            openAppSettings()
+            return
+        }
         _ = try? await eventStore.requestFullAccessToReminders()
         refreshPermissionStates()
     }
 
     func requestContactsAccess() async {
+        refreshPermissionStates()
+        if contactsState == .denied {
+            openAppSettings()
+            return
+        }
         _ = try? await contactStore.requestAccess(for: .contacts)
         refreshPermissionStates()
     }
 
     func requestLocationAccess() {
+        refreshPermissionStates()
+        if locationState == .denied {
+            openAppSettings()
+            return
+        }
         locationManager.requestWhenInUseAuthorization()
     }
 

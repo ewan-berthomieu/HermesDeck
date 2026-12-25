@@ -6,6 +6,7 @@ struct PhoneNodeSheet: View {
     @ObservedObject var phoneNode: PhoneNodeClient
     @ObservedObject var connection: ConnectionManager
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var newShortcut = ""
     @State private var copiedHint: String?
@@ -34,19 +35,29 @@ struct PhoneNodeSheet: View {
                     }
                 }
 
-                Section("Permissions accordées à Hermes") {
-                    permRow("Calendrier", granted: phoneNode.capabilities.calendarAuthorized) {
+                Section {
+                    permRow("Calendrier", state: phoneNode.capabilities.calendarState) {
                         Task { await phoneNode.capabilities.requestCalendarAccess(); phoneNode.sendHello() }
                     }
-                    permRow("Rappels", granted: phoneNode.capabilities.remindersAuthorized) {
+                    permRow("Rappels", state: phoneNode.capabilities.remindersState) {
                         Task { await phoneNode.capabilities.requestRemindersAccess(); phoneNode.sendHello() }
                     }
-                    permRow("Position GPS", granted: phoneNode.capabilities.locationAuthorized) {
+                    permRow("Position GPS", state: phoneNode.capabilities.locationState) {
                         phoneNode.capabilities.requestLocationAccess()
                     }
-                    permRow("Contacts", granted: phoneNode.capabilities.contactsAuthorized) {
+                    permRow("Contacts", state: phoneNode.capabilities.contactsState) {
                         Task { await phoneNode.capabilities.requestContactsAccess(); phoneNode.sendHello() }
                     }
+                    Button {
+                        phoneNode.capabilities.openAppSettings()
+                    } label: {
+                        Label("Gérer / réinitialiser dans Réglages iOS", systemImage: "gear")
+                            .font(.subheadline)
+                    }
+                } header: {
+                    Text("Permissions accordées à Hermes")
+                } footer: {
+                    Text("Par sécurité, iOS ne permet pas à une app de réafficher une alerte refusée : utilisez le bouton ci-dessus pour réactiver une permission.")
                 }
 
                 Section("Raccourcis Apple autorisés (liste blanche)") {
@@ -119,20 +130,35 @@ struct PhoneNodeSheet: View {
                     Button("OK") { dismiss() }
                 }
             }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {
+                    phoneNode.capabilities.refreshPermissionStates()
+                    phoneNode.sendHello()
+                }
+            }
         }
     }
 
-    private func permRow(_ title: String, granted: Bool, action: @escaping () -> Void) -> some View {
+    private func permRow(_ title: String, state: PhonePermissionState, action: @escaping () -> Void) -> some View {
         HStack {
             Text(title)
             Spacer()
-            if granted {
+            switch state {
+            case .authorized:
                 Label("Autorisé", systemImage: "checkmark.circle.fill")
                     .font(.caption)
                     .foregroundStyle(IOSTheme.statusOK)
-            } else {
+            case .notDetermined:
                 Button("Autoriser", action: action)
                     .font(.caption.weight(.semibold))
+            case .denied:
+                Button {
+                    phoneNode.capabilities.openAppSettings()
+                } label: {
+                    Label("Refusé · Réglages", systemImage: "arrow.up.forward.app")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(IOSTheme.statusWarn)
+                }
             }
         }
     }
