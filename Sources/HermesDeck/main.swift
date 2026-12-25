@@ -390,11 +390,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     }
 }
 
-// Headless native MCP stdio server mode (no AppKit window!)
+// Headless native MCP stdio server modes (no AppKit window!)
 if CommandLine.arguments.contains("--mcp-memory") {
     let db = BrainDatabase(dbPath: BrainDatabase.defaultPath)
     db.ensureSchema()
     let server = MCPMemoryServer(database: db)
+    server.runStdioLoop()
+    exit(0)
+}
+
+if CommandLine.arguments.contains("--mcp-iphone-bridge") {
+    let server = MCPPhoneBridgeServer()
     server.runStdioLoop()
     exit(0)
 }

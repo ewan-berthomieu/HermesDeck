@@ -3,6 +3,7 @@ import SwiftUI
 
 struct MacDeckView: View {
     @ObservedObject var connection: ConnectionManager
+    @ObservedObject var phoneNode: PhoneNodeClient
 
     @State private var snapshot = DeckSnapshotDTO()
     @State private var cpuHistory: [Double] = []
@@ -12,6 +13,7 @@ struct MacDeckView: View {
     @State private var powerHistory: [Double] = []
     @State private var gpuSlider: Double = 100
     @State private var isDraggingSlider = false
+    @State private var showPhoneNodeSheet = false
     @State private var actionFeedback: String?
     @State private var errorMsg: String?
 
@@ -33,6 +35,7 @@ struct MacDeckView: View {
 
                         inferenceCard
                         powerCard
+                        phoneNodeCard
                         controlsCard
 
                         if let actionFeedback {
@@ -72,7 +75,40 @@ struct MacDeckView: View {
                     try? await Task.sleep(for: .seconds(3))
                 }
             }
+            .sheet(isPresented: $showPhoneNodeSheet) {
+                PhoneNodeSheet(phoneNode: phoneNode, connection: connection)
+            }
         }
+    }
+
+    private var phoneNodeCard: some View {
+        Button {
+            showPhoneNodeSheet = true
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "iphone.gen3.radiowaves.left.and.right")
+                    .font(.title3)
+                    .foregroundStyle(phoneNode.isConnected ? IOSTheme.statusOK : IOSTheme.statusWarn)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Nœud iPhone (MCP) & Raccourcis")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text(phoneNode.isConnected
+                         ? "Connecté · \(phoneNode.capabilities.activeCapabilities.count) outils actifs · \(phoneNode.activityLog.count) appels"
+                         : "Hors ligne — touchez pour configurer permissions & Bouton Action")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(14)
+            .iosGlassCard(cornerRadius: 16, tint: phoneNode.isConnected ? IOSTheme.statusOK : nil)
+        }
+        .buttonStyle(.plain)
     }
 
     private var decodeLabel: String {

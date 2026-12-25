@@ -1,0 +1,201 @@
+import Foundation
+import HermesDeckCore
+import UIKit
+
+struct PhoneNodeLogEntry: Identifiable, Equatable {
+    let id = UUID()
+    let timestamp: Date
+    let tool: String
+    let ok: Bool
+    let summary: String
+}
+
+/// Maintains a persistent WebSocket connection to `<Mac>/ws/phone-node`
+/// so the Mac's `iphone-bridge` MCP server can execute authorized tools on the iPhone.
+@MainActor
+final class PhoneNodeClient: ObservableObject {
+    @Published var isConnected = false
+    @Published var activityLog: [PhoneNodeLogEntry] = []
+
+    let capabilities: PhoneCapabilities
+    private var task: URLSessionWebSocketTask?
+    private var reconnectTask: Task<Void, Never>?
+    private var pingTask: Task<Void, Never>?
+    private var currentURLString: String = ""
+    private var currentToken: String = ""
+    private var activeRunID = UUID()
+
+    private let encoder: JSONEncoder = {
+        let e = JSONEncoder()
+        e.dateEncodingStrategy = .iso8601
+        return e
+    }()
+
+    private let decoder: JSONDecoder = {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .iso8601
+        return d
+    }()
+
+    init(capabilities: PhoneCapabilities) {
+        self.capabilities = capabilities
+        UIDevice.current.isBatteryMonitoringEnabled = true
+    }
+
+    func updateConnection(baseURL: String, token: String, isPaired: Bool) {
+        guard isPaired, !baseURL.isEmpty, !token.isEmpty else {
+            disconnect()
+            return
+        }
+        if currentURLString == baseURL && currentToken == token && isConnected {
+            sendHello()
+            return
+        }
+        currentURLString = baseURL
+        currentToken = token
+        connectNow()
+    }
+
+    func reconnectIfNeeded() {
+        guard !currentURLString.isEmpty, !currentToken.isEmpty, !isConnected else { return }
+        connectNow()
+    }
+
+    func disconnect() {
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        pingTask?.cancel()
+        pingTask = nil
+        task?.cancel(with: .normalClosure, reason: nil)
+        task = nil
+        isConnected = false
+        currentURLString = ""
+        currentToken = ""
+    }
+
+    func sendHello() {
+        guard let task else { return }
+        capabilities.refreshPermissionStates()
+        let battLevel = UIDevice.current.batteryLevel
+        let battPct = battLevel >= 0 ? Int((battLevel * 100).rounded()) : -1
+        let battState: String = {
+            switch UIDevice.current.batteryState {
+            case .charging: return "charging"
+            case .full: return "full"
+            case .unplugged: return "unplugged"
+            default: return "unknown"
+            }
+        }()
+        let status = PhoneNodeStatusDTO(
+            connected: true,
+            deviceName: UIDevice.current.name,
+            iosVersion: UIDevice.current.systemVersion,
+            batteryPercent: battPct,
+            batteryState: battState,
+            capabilities: capabilities.activeCapabilities,
+            allowedShortcuts: capabilities.allowedShortcuts,
+            lastSeen: Date()
+        )
+        let env = PhoneNodeEnvelope(type: "hello", status: status)
+        guard let data = try? encoder.encode(env),
+              let text = String(data: data, encoding: .utf8) else { return }
+        task.send(.string(text)) { _ in }
+    }
+
+    private func connectNow() {
+        reconnectTask?.cancel()
+        pingTask?.cancel()
+        task?.cancel(with: .goingAway, reason: nil)
+
+        guard let wsURL = buildWebSocketURL(baseURL: currentURLString, token: currentToken) else { return }
+        let runID = UUID()
+        activeRunID = runID
+
+        let wsTask = URLSession.shared.webSocketTask(with: wsURL)
+        task = wsTask
+        wsTask.resume()
+        isConnected = true
+        sendHello()
+
+        receiveNext(wsTask: wsTask, runID: runID)
+        pingTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(20))
+                guard let self, self.activeRunID == runID, let t = self.task else { return }
+                let ping = PhoneNodeEnvelope(type: "ping")
+                if let data = try? self.encoder.encode(ping), let str = String(data: data, encoding: .utf8) {
+                    t.send(.string(str)) { _ in }
+                }
+            }
+        }
+    }
+
+    private func receiveNext(wsTask: URLSessionWebSocketTask, runID: UUID) {
+        wsTask.receive { [weak self] result in
+            Task { @MainActor [weak self] in
+                guard let self, self.activeRunID == runID else { return }
+                switch result {
+                case .success(let message):
+                    if case .string(let text) = message {
+                        await self.handleIncoming(text: text, wsTask: wsTask)
+                    }
+                    self.receiveNext(wsTask: wsTask, runID: runID)
+                case .failure:
+                    self.isConnected = false
+                    self.scheduleReconnect(runID: runID)
+                }
+            }
+        }
+    }
+
+    private func handleIncoming(text: String, wsTask: URLSessionWebSocketTask) async {
+        guard let data = text.data(using: .utf8),
+              let env = try? decoder.decode(PhoneNodeEnvelope.self, from: data) else { return }
+        guard env.type == "command", let requestId = env.requestId, let tool = env.tool else { return }
+
+        let response = await capabilities.execute(tool: tool, argumentsJSON: env.argumentsJSON ?? "{}")
+        let summary = response.ok ? String(response.resultJSON.prefix(120)) : (response.error ?? "Erreur")
+        activityLog.insert(
+            PhoneNodeLogEntry(timestamp: Date(), tool: tool, ok: response.ok, summary: summary),
+            at: 0
+        )
+        if activityLog.count > 30 {
+            activityLog.removeLast(activityLog.count - 30)
+        }
+
+        let reply = PhoneNodeEnvelope(
+            type: "result",
+            requestId: requestId,
+            tool: tool,
+            ok: response.ok,
+            resultJSON: response.resultJSON,
+            error: response.error
+        )
+        if let outData = try? encoder.encode(reply),
+           let outStr = String(data: outData, encoding: .utf8) {
+            wsTask.send(.string(outStr)) { _ in }
+        }
+    }
+
+    private func scheduleReconnect(runID: UUID) {
+        reconnectTask?.cancel()
+        reconnectTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard let self, !Task.isCancelled, self.activeRunID == runID else { return }
+            if !self.currentURLString.isEmpty && !self.currentToken.isEmpty {
+                self.connectNow()
+            }
+        }
+    }
+
+    private func buildWebSocketURL(baseURL: String, token: String) -> URL? {
+        guard var comps = URLComponents(string: CompanionNetworkHelpers.normalizedBaseURL(baseURL)) else {
+            return nil
+        }
+        let isHTTPS = (comps.scheme == "https")
+        comps.scheme = isHTTPS ? "wss" : "ws"
+        comps.path = "/ws/phone-node"
+        comps.queryItems = [URLQueryItem(name: "token", value: token)]
+        return comps.url
+    }
+}

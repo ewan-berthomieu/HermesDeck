@@ -10,6 +10,7 @@ final class CompanionServer: @unchecked Sendable {
         let boundHosts: [String]
         let port: Int
         let primaryURL: String
+        let allReachableURLs: [String]
         let isVPN: Bool
         let activeClients: Int
     }
@@ -25,11 +26,13 @@ final class CompanionServer: @unchecked Sendable {
     }
 
     private let auth: CompanionAuth
+    private let phoneNodeHub: PhoneNodeHub
     private weak var store: DeckStore?
     private let queue = DispatchQueue(label: "ai.hermes.deck.companion", qos: .userInitiated, attributes: .concurrent)
     private let stateLock = NSLock()
     private var listeners: [NWListener] = []
     private var boundHosts: [String] = []
+    private var reachableURLs: [String] = []
     private var currentPort: Int = 8742
     private var primaryURL: String = "http://127.0.0.1:8742"
     private var isVPNPrimary: Bool = false
@@ -58,8 +61,9 @@ final class CompanionServer: @unchecked Sendable {
 
     var onStatusUpdate: ((StatusSnapshot) -> Void)?
 
-    init(auth: CompanionAuth, store: DeckStore) {
+    init(auth: CompanionAuth, phoneNodeHub: PhoneNodeHub, store: DeckStore) {
         self.auth = auth
+        self.phoneNodeHub = phoneNodeHub
         self.store = store
     }
 
@@ -68,12 +72,12 @@ final class CompanionServer: @unchecked Sendable {
     func start(bindHost: String, port: Int) {
         stop()
         let safePort = (1024...65535).contains(port) ? port : 8742
-        let detected = CompanionAuth.detectReachableHost(configuredBindHost: bindHost)
+        let detectedList = CompanionAuth.detectAllReachableHosts(configuredBindHost: bindHost)
 
-        // Never bind 0.0.0.0 or ::
+        // Never bind 0.0.0.0 or :: — bind loopback + active VPN + active LAN simultaneously.
         var targets: [String] = ["127.0.0.1"]
-        if detected.host != "127.0.0.1" && detected.host != "0.0.0.0" && detected.host != "::" {
-            targets.append(detected.host)
+        for entry in detectedList where !targets.contains(entry.host) {
+            targets.append(entry.host)
         }
 
         _ = auth.loadOrCreateToken()
@@ -107,12 +111,17 @@ final class CompanionServer: @unchecked Sendable {
             }
         }
 
-        let displayHost = succeededHosts.first(where: { $0 != "127.0.0.1" }) ?? "127.0.0.1"
+        let nonLoopback = succeededHosts.filter { $0 != "127.0.0.1" }
+        let displayHost = nonLoopback.first ?? "127.0.0.1"
+        let displayIsVPN = detectedList.first(where: { $0.host == displayHost })?.isVPN ?? false
+        let allURLs = nonLoopback.map { "http://\($0):\(safePort)" }
+
         stateLock.lock()
         listeners = startedListeners
         boundHosts = succeededHosts
+        reachableURLs = allURLs.isEmpty ? ["http://127.0.0.1:\(safePort)"] : allURLs
         currentPort = safePort
-        isVPNPrimary = detected.isVPN && displayHost == detected.host
+        isVPNPrimary = displayIsVPN
         primaryURL = "http://\(displayHost):\(safePort)"
         isRunning = !startedListeners.isEmpty
         stateLock.unlock()
@@ -121,10 +130,12 @@ final class CompanionServer: @unchecked Sendable {
     }
 
     func stop() {
+        phoneNodeHub.disconnectAll()
         stateLock.lock()
         let toCancel = listeners
         listeners.removeAll()
         boundHosts.removeAll()
+        reachableURLs.removeAll()
         isRunning = false
         stateLock.unlock()
 
@@ -142,6 +153,7 @@ final class CompanionServer: @unchecked Sendable {
             boundHosts: boundHosts,
             port: currentPort,
             primaryURL: primaryURL,
+            allReachableURLs: reachableURLs,
             isVPN: isVPNPrimary,
             activeClients: activeConnections
         )
@@ -325,9 +337,29 @@ final class CompanionServer: @unchecked Sendable {
             return
         }
 
-        // Auth gate for all remaining routes
-        guard auth.validateBearer(req.headers["authorization"]) else {
+        // Auth gate for all remaining routes (supports Authorization header OR ?token= on /ws/phone-node)
+        let queryTokenHeader = req.queryItems["token"].flatMap { $0.isEmpty ? nil : "Bearer \($0)" }
+        let isWSRoute = req.method == "GET" && req.path == "/ws/phone-node"
+        let authHeader = req.headers["authorization"] ?? (isWSRoute ? queryTokenHeader : nil)
+        guard auth.validateBearer(authHeader) else {
             sendJSON(conn: conn, status: 401, message: "Unauthorized", release: release)
+            return
+        }
+
+        // Bidirectional WebSocket upgrade for iPhone-as-MCP-Node (Jalon V2)
+        if isWSRoute {
+            guard req.headers["upgrade"]?.lowercased() == "websocket",
+                  let clientKey = req.headers["sec-websocket-key"], !clientKey.isEmpty else {
+                sendJSON(conn: conn, status: 400, message: "Expected WebSocket upgrade", release: release)
+                return
+            }
+            let acceptKey = PhoneNodeHub.computeAcceptKey(clientKey: clientKey)
+            let upgradeResp = "HTTP/1.1 101 Switching Protocols\r\n"
+                + "Upgrade: websocket\r\n"
+                + "Connection: Upgrade\r\n"
+                + "Sec-WebSocket-Accept: \(acceptKey)\r\n\r\n"
+            await sendChunkAsync(conn: conn, data: Data(upgradeResp.utf8))
+            phoneNodeHub.accept(conn: conn, release: release)
             return
         }
 
@@ -430,6 +462,49 @@ final class CompanionServer: @unchecked Sendable {
         case ("GET", "/api/crons"):
             let crons = await MainActor.run { store.cronJobs.map { CronJobDTO(from: $0) } }
             sendEncodable(conn: conn, status: 200, value: crons, release: release)
+
+        case ("GET", "/api/phone/status"):
+            sendEncodable(conn: conn, status: 200, value: phoneNodeHub.currentStatus(), release: release)
+
+        case ("POST", "/api/phone/invoke"):
+            guard let body = try? decoder.decode(PhoneNodeInvokeRequest.self, from: req.body),
+                  !body.tool.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                sendJSON(conn: conn, status: 400, message: "Invalid invoke request", release: release)
+                return
+            }
+            let invokeResp = await phoneNodeHub.invoke(tool: body.tool, argumentsJSON: body.argumentsJSON)
+            sendEncodable(conn: conn, status: 200, value: invokeResp, release: release)
+
+        case ("POST", "/api/health/sync"):
+            guard let body = try? decoder.decode(HealthSyncRequest.self, from: req.body) else {
+                sendJSON(conn: conn, status: 400, message: "Invalid health payload", release: release)
+                return
+            }
+            let dateLabel = body.dateISO?.isEmpty == false ? body.dateISO! : String(ISO8601DateFormatter().string(from: Date()).prefix(10))
+            var lines: [String] = []
+            if let s = body.steps { lines.append("Pas : \(s)") }
+            if let k = body.activeEnergyKcal { lines.append(String(format: "Calories actives : %.0f kcal", k)) }
+            if let sl = body.sleepHours { lines.append(String(format: "Sommeil : %.1f h", sl)) }
+            if let hr = body.heartRateAvg { lines.append(String(format: "FC moyenne : %.0f bpm", hr)) }
+            if let n = body.note, !n.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { lines.append(n) }
+            guard !lines.isEmpty else {
+                sendJSON(conn: conn, status: 400, message: "Empty health payload", release: release)
+                return
+            }
+            let summary = lines.joined(separator: " · ")
+            let id = await MainActor.run { () -> Int64? in
+                let r = store.brainDB.remember(
+                    content: summary,
+                    kind: "fact",
+                    subject: "Santé iPhone \(dateLabel)",
+                    tags: "iphone,healthkit",
+                    importance: 5,
+                    source: "iphone_health"
+                )
+                store.refreshAll(force: true)
+                return r
+            }
+            sendEncodable(conn: conn, status: 201, value: RemoteActionResponse(ok: id != nil, message: id != nil ? "Santé synchronisée (#\(id!))" : "Erreur SQLite"), release: release)
 
         case ("POST", "/api/share"):
             guard let body = try? decoder.decode(ShareInboxRequest.self, from: req.body) else {

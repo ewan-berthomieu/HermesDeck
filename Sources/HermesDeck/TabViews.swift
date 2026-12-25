@@ -909,29 +909,22 @@ private struct CompanionSettingsCard: View {
     @State private var remainingSeconds: Int = 0
     private let countdownTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
-    private var qrImage: NSImage? {
-        guard let payload = store.activePairingPayload,
-              let data = try? JSONEncoder().encode(payload) else { return nil }
-        let context = CIContext()
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = data
-        filter.correctionLevel = "M"
-        guard let output = filter.outputImage else { return nil }
-        let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
-        guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else { return nil }
-        return NSImage(cgImage: cgImage, size: NSSize(width: 176, height: 176))
-    }
-
     var body: some View {
         GlassCard(padding: 15, radius: 16) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .center, spacing: 10) {
                     SectionHeader(
-                        title: "Compagnon iPhone (VPN)",
-                        subtitle: "Pilotez Hermes, vos runs et le Mac Deck depuis l'app iOS via WireGuard (jamais exposé sur 0.0.0.0)."
+                        title: "Compagnon iPhone (VPN / LAN)",
+                        subtitle: "Pilotez Hermes, vos runs, le Mac Deck et le nœud MCP iPhone via WireGuard ou Wi-Fi local (jamais sur 0.0.0.0)."
                     )
                     Spacer()
-                    Text(store.companionRunning ? (store.companionIsVPN ? "VPN actif" : "LAN / Local") : "Arrêté")
+                    Text(store.phoneNodeStatus.connected ? "Nœud iPhone actif" : "Nœud déconnecté")
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .deckGlassPill(tint: store.phoneNodeStatus.connected ? DeckTheme.statusOK : DeckTheme.statusWarn)
+                    Text(store.companionRunning ? (store.companionIsVPN ? "VPN + LAN" : "LAN / Local") : "Arrêté")
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .foregroundStyle(.primary)
                         .padding(.horizontal, 10)
@@ -948,11 +941,11 @@ private struct CompanionSettingsCard: View {
 
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("Adresse d'écoute")
+                        Text("Adresses d'écoute")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
-                        Text(store.companionURL)
-                            .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                        Text(store.companionAllURLs.isEmpty ? store.companionURL : store.companionAllURLs.joined(separator: "  ·  "))
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
                             .textSelection(.enabled)
                         if !store.companionBoundHosts.isEmpty {
                             Text("Interfaces : \(store.companionBoundHosts.joined(separator: ", ")) · port \(store.config.companionPort)")
@@ -970,7 +963,7 @@ private struct CompanionSettingsCard: View {
 
                     Button {
                         store.generatePairingQR()
-                        remainingSeconds = 60
+                        remainingSeconds = 300
                     } label: {
                         Label("Générer QR d'appairage", systemImage: "qrcode")
                     }
@@ -985,25 +978,34 @@ private struct CompanionSettingsCard: View {
                     .buttonStyle(DeckGlassButtonStyle(variant: .secondary, size: .compact, tint: DeckTheme.statusCritical))
                 }
 
-                if store.activePairingPayload != nil, let img = qrImage {
+                if let payload = store.activePairingPayload, let img = store.cachedPairingQRImage {
                     Divider().opacity(0.28)
                     HStack(alignment: .center, spacing: 18) {
                         Image(nsImage: img)
                             .interpolation(.none)
                             .resizable()
-                            .frame(width: 156, height: 156)
+                            .frame(width: 164, height: 164)
                             .padding(10)
                             .background(Color.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Scannez depuis HermesDeck iOS")
                                 .font(.system(size: 13, weight: .semibold))
-                            Text("Code à usage unique valable \(max(0, remainingSeconds)) s. Activez d'abord votre tunnel WireGuard sur l'iPhone.")
+                            Text("QR fixe valable \(max(0, remainingSeconds)) s (bascule auto Wi-Fi / WireGuard).")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
-                            Text("Hôte : \(store.activePairingPayload?.hostName ?? "")")
+                            Text("Hôte : \(payload.hostName)")
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(.secondary)
+                            HStack(spacing: 8) {
+                                Text("Code : \(payload.pairCode.prefix(8))…")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                Button("Copier le code") {
+                                    store.copyPairingCode()
+                                }
+                                .buttonStyle(DeckGlassButtonStyle(variant: .secondary, size: .compact))
+                            }
                         }
                         Spacer()
                     }

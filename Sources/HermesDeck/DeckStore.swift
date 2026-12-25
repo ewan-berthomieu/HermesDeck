@@ -1,4 +1,5 @@
 import Cocoa
+import CoreImage
 import Foundation
 import HermesDeckCore
 
@@ -75,17 +76,21 @@ final class DeckStore: ObservableObject {
     @Published var cronJobs: [CronJobItem] = []
     @Published var cronFilter: String = "all"
 
-    // Companion Server (iPhone VPN remote)
+    // Companion Server (iPhone VPN remote + Phone Node WebSocket)
     @Published var companionRunning = false
     @Published var companionURL = "http://127.0.0.1:8742"
+    @Published var companionAllURLs: [String] = []
     @Published var companionIsVPN = false
     @Published var companionClientsCount = 0
     @Published var companionBoundHosts: [String] = []
     @Published var activePairingPayload: PairingPayload?
+    @Published var cachedPairingQRImage: NSImage?
     @Published var pairingExpiresAt: Date?
+    @Published var phoneNodeStatus = PhoneNodeStatusDTO()
 
     private lazy var companionAuth = CompanionAuth(hermesHome: hermesHome)
-    private lazy var companionServer = CompanionServer(auth: companionAuth, store: self)
+    private lazy var phoneNodeHub = PhoneNodeHub()
+    private lazy var companionServer = CompanionServer(auth: companionAuth, phoneNodeHub: phoneNodeHub, store: self)
     private var lastTelemetryRefreshAt: Date?
     private var pairingClearTask: DispatchWorkItem?
 
@@ -796,11 +801,17 @@ final class DeckStore: ObservableObject {
     // MARK: - Companion Server (iPhone VPN Remote)
 
     func startCompanionIfEnabled() {
+        phoneNodeHub.onStatusChange = { [weak self] st in
+            DispatchQueue.main.async {
+                self?.phoneNodeStatus = st
+            }
+        }
         companionServer.onStatusUpdate = { [weak self] status in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.companionRunning = status.running
                 self.companionURL = status.primaryURL
+                self.companionAllURLs = status.allReachableURLs
                 self.companionIsVPN = status.isVPN
                 self.companionClientsCount = status.activeClients
                 self.companionBoundHosts = status.boundHosts
@@ -826,6 +837,7 @@ final class DeckStore: ObservableObject {
         } else {
             companionServer.stop()
             activePairingPayload = nil
+            cachedPairingQRImage = nil
             pairingExpiresAt = nil
             showToast("Compagnon iPhone désactivé")
         }
@@ -841,18 +853,38 @@ final class DeckStore: ObservableObject {
         if !companionRunning {
             setCompanionEnabled(true)
         }
-        let detected = CompanionAuth.detectReachableHost(configuredBindHost: config.companionBindHost)
-        let url = "http://\(detected.host):\(config.companionPort)"
-        let (code, expires) = companionAuth.issuePairingCode(ttl: 60)
-        activePairingPayload = PairingPayload(
+        let detectedList = CompanionAuth.detectAllReachableHosts(configuredBindHost: config.companionBindHost)
+        let urls = detectedList.map { "http://\($0.host):\(config.companionPort)" }
+        let primaryURL = urls.first ?? "http://127.0.0.1:\(config.companionPort)"
+        let fallbackURLs = Array(urls.dropFirst())
+        let (code, expires) = companionAuth.issuePairingCode(ttl: 300)
+        let payload = PairingPayload(
             version: 1,
-            baseURL: url,
+            baseURL: primaryURL,
             pairCode: code,
-            hostName: CompanionAuth.hostDisplayName()
+            hostName: CompanionAuth.hostDisplayName(),
+            fallbackURLs: fallbackURLs
         )
+        // Generate QR NSImage ONCE so the 1s countdown never regenerates/flickers the QR bitmap!
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys]
+        if let data = try? enc.encode(payload),
+           let filter = CIFilter(name: "CIQRCodeGenerator") {
+            filter.setValue(data, forKey: "inputMessage")
+            filter.setValue("M", forKey: "inputCorrectionLevel")
+            if let output = filter.outputImage {
+                let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+                let ctx = CIContext()
+                if let cgImage = ctx.createCGImage(scaled, from: scaled.extent) {
+                    cachedPairingQRImage = NSImage(cgImage: cgImage, size: NSSize(width: 176, height: 176))
+                }
+            }
+        }
+        activePairingPayload = payload
         pairingExpiresAt = expires
-        companionURL = url
-        companionIsVPN = detected.isVPN
+        companionURL = primaryURL
+        companionAllURLs = urls
+        companionIsVPN = detectedList.first?.isVPN ?? false
 
         pairingClearTask?.cancel()
         let work = DispatchWorkItem { [weak self] in
@@ -860,12 +892,13 @@ final class DeckStore: ObservableObject {
                 guard let self else { return }
                 if let exp = self.pairingExpiresAt, Date() >= exp {
                     self.activePairingPayload = nil
+                    self.cachedPairingQRImage = nil
                     self.pairingExpiresAt = nil
                 }
             }
         }
         pairingClearTask = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 61, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 301, execute: work)
     }
 
     func copyCompanionURL() {
@@ -875,9 +908,18 @@ final class DeckStore: ObservableObject {
         showToast("URL Compagnon copiée")
     }
 
+    func copyPairingCode() {
+        guard let code = activePairingPayload?.pairCode else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(code, forType: .string)
+        showToast("Code d'appairage copié")
+    }
+
     func revokeCompanionToken() {
         companionAuth.revokeAndRegenerateToken()
         activePairingPayload = nil
+        cachedPairingQRImage = nil
         pairingExpiresAt = nil
         pairingClearTask?.cancel()
         showToast("Jeton révoqué — ré-appairez l'iPhone")

@@ -107,12 +107,23 @@ public struct PairingPayload: Codable, Equatable, Sendable {
     public var baseURL: String
     public var pairCode: String
     public var hostName: String
+    public var fallbackURLs: [String]
 
-    public init(version: Int = 1, baseURL: String, pairCode: String, hostName: String) {
+    public init(version: Int = 1, baseURL: String, pairCode: String, hostName: String, fallbackURLs: [String] = []) {
         self.version = version
         self.baseURL = baseURL
         self.pairCode = pairCode
         self.hostName = hostName
+        self.fallbackURLs = fallbackURLs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        self.baseURL = try c.decode(String.self, forKey: .baseURL)
+        self.pairCode = try c.decode(String.self, forKey: .pairCode)
+        self.hostName = try c.decodeIfPresent(String.self, forKey: .hostName) ?? ""
+        self.fallbackURLs = try c.decodeIfPresent([String].self, forKey: .fallbackURLs) ?? []
     }
 }
 

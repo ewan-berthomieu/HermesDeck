@@ -382,5 +382,55 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(CompanionNetworkHelpers.profilePrefix("default"), "")
         XCTAssertEqual(CompanionNetworkHelpers.profilePrefix("work"), "/p/work")
         XCTAssertEqual(CompanionNetworkHelpers.normalizedBaseURL("10.20.30.40:8742/"), "http://10.20.30.40:8742")
+
+        // PairingPayload backwards compatibility + fallbackURLs round-trip
+        let legacyPair = #"{"version":1,"baseURL":"http://10.20.30.40:8742","pairCode":"abc","hostName":"TestMac"}"#
+        let decodedLegacy = try JSONDecoder().decode(PairingPayload.self, from: Data(legacyPair.utf8))
+        XCTAssertEqual(decodedLegacy.fallbackURLs, [])
+
+        let multiPair = PairingPayload(
+            baseURL: "http://10.20.30.40:8742",
+            pairCode: "xyz",
+            hostName: "TestMac",
+            fallbackURLs: ["http://192.168.50.10:8742"]
+        )
+        let multiData = try JSONEncoder().encode(multiPair)
+        let decodedMulti = try JSONDecoder().decode(PairingPayload.self, from: multiData)
+        XCTAssertEqual(decodedMulti.fallbackURLs, ["http://192.168.50.10:8742"])
+    }
+
+    func testPhoneNodeProtocolAndMCPBridgeTools() throws {
+        let status = PhoneNodeStatusDTO(
+            connected: true,
+            deviceName: "iPhone",
+            iosVersion: "27.3",
+            batteryPercent: 85,
+            batteryState: "unplugged",
+            capabilities: ["calendar", "reminders", "location"],
+            allowedShortcuts: ["Matin"]
+        )
+        let env = PhoneNodeEnvelope(type: "hello", status: status)
+        let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
+        let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
+        let decoded = try dec.decode(PhoneNodeEnvelope.self, from: try enc.encode(env))
+        XCTAssertEqual(decoded.type, "hello")
+        XCTAssertEqual(decoded.status?.deviceName, "iPhone")
+        XCTAssertEqual(decoded.status?.allowedShortcuts, ["Matin"])
+
+        #if os(macOS)
+        let bridge = MCPPhoneBridgeServer()
+        let initResp = bridge.handleRequestLine(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
+        XCTAssertTrue(initResp?.contains("hermesdeck-iphone-bridge") == true)
+        let toolsResp = bridge.handleRequestLine(#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
+        XCTAssertNotNil(toolsResp)
+        for toolName in [
+            "iphone_status", "iphone_calendar_list", "iphone_calendar_create",
+            "iphone_reminders_list", "iphone_reminders_create", "iphone_reminders_complete",
+            "iphone_location_get", "iphone_contacts_search",
+            "iphone_clipboard_get", "iphone_clipboard_set", "iphone_shortcut_run"
+        ] {
+            XCTAssertTrue(toolsResp!.contains(toolName), "Missing MCP tool \(toolName)")
+        }
+        #endif
     }
 }

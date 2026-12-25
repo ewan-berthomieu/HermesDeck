@@ -63,9 +63,9 @@ final class CompanionAuth: @unchecked Sendable {
         return Self.constantTimeEqual(presented, expected)
     }
 
-    // MARK: - One-Time Pairing Code (60s TTL)
+    // MARK: - One-Time Pairing Code (5-min TTL)
 
-    func issuePairingCode(ttl: TimeInterval = 60) -> (code: String, expiresAt: Date) {
+    func issuePairingCode(ttl: TimeInterval = 300) -> (code: String, expiresAt: Date) {
         lock.lock()
         defer { lock.unlock() }
         let code = Self.randomHex(byteCount: 16) // 32 hex chars
@@ -113,31 +113,47 @@ final class CompanionAuth: @unchecked Sendable {
 
     // MARK: - Dynamic VPN / LAN IPv4 Auto-Detection
 
+    /// Returns all active private/tunnel IPv4 interfaces ordered with VPN (`utun*`/`wg*`/`tun*`) first,
+    /// followed by `en0` LAN IPv4. Never returns `0.0.0.0` or `::`.
+    static func detectAllReachableHosts(configuredBindHost: String = "auto") -> [(host: String, isVPN: Bool)] {
+        let trimmed = configuredBindHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty && trimmed != "auto" && trimmed != "0.0.0.0" && trimmed != "::" {
+            return [(trimmed, true)]
+        }
+        let candidates = enumerateIPv4Interfaces()
+        var ordered: [(host: String, isVPN: Bool)] = []
+        var seen = Set<String>()
+
+        func appendUnique(_ ip: String, isVPN: Bool) {
+            guard ip != "127.0.0.1", ip != "0.0.0.0", ip != "::", !seen.contains(ip) else { return }
+            seen.insert(ip)
+            ordered.append((host: ip, isVPN: isVPN))
+        }
+
+        // 1. Active VPN tunnel interfaces first (WireGuard / Tailscale / utun*)
+        for item in candidates where CompanionNetworkHelpers.isVPNInterfaceName(item.name)
+            && CompanionNetworkHelpers.isPrivateOrTunnelIPv4(item.ip) {
+            appendUnique(item.ip, isVPN: true)
+        }
+        // 2. Primary Wi-Fi / Ethernet LAN interface (en0)
+        for item in candidates where item.name == "en0"
+            && CompanionNetworkHelpers.isPrivateOrTunnelIPv4(item.ip) {
+            appendUnique(item.ip, isVPN: false)
+        }
+        // 3. Fallback to any other private non-bridge interface if neither VPN nor en0 matched
+        if ordered.isEmpty {
+            for item in candidates where !item.name.hasPrefix("bridge")
+                && CompanionNetworkHelpers.isPrivateOrTunnelIPv4(item.ip) {
+                appendUnique(item.ip, isVPN: false)
+            }
+        }
+        return ordered
+    }
+
     /// Returns the preferred reachable private/tunnel IPv4 address:
     /// prefers active `utun*`/`wg*`/`tun*` VPN tunnel IPv4, falls back to `en0` LAN IPv4.
     static func detectReachableHost(configuredBindHost: String = "auto") -> (host: String, isVPN: Bool) {
-        let trimmed = configuredBindHost.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty && trimmed != "auto" && trimmed != "0.0.0.0" && trimmed != "::" {
-            return (trimmed, true)
-        }
-        let candidates = enumerateIPv4Interfaces()
-        if let vpn = candidates.first(where: {
-            CompanionNetworkHelpers.isVPNInterfaceName($0.name)
-                && CompanionNetworkHelpers.isPrivateOrTunnelIPv4($0.ip)
-        }) {
-            return (vpn.ip, true)
-        }
-        if let en0 = candidates.first(where: {
-            $0.name == "en0" && CompanionNetworkHelpers.isPrivateOrTunnelIPv4($0.ip)
-        }) {
-            return (en0.ip, false)
-        }
-        if let anyPrivate = candidates.first(where: {
-            CompanionNetworkHelpers.isPrivateOrTunnelIPv4($0.ip)
-        }) {
-            return (anyPrivate.ip, false)
-        }
-        return ("127.0.0.1", false)
+        detectAllReachableHosts(configuredBindHost: configuredBindHost).first ?? ("127.0.0.1", false)
     }
 
     static func hostDisplayName() -> String {

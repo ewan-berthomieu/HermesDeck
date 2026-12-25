@@ -62,7 +62,7 @@ struct QRScannerSheet: View {
             .padding(.top, 12)
 
             ZStack {
-                CameraQRPreview { code in
+                CameraQRPreview(isPaused: busy) { code in
                     handleScannedString(code)
                 }
                 .frame(height: 290)
@@ -217,19 +217,24 @@ struct QRScannerSheet: View {
 // MARK: - AVFoundation QR Preview
 
 private struct CameraQRPreview: UIViewControllerRepresentable {
+    var isPaused: Bool
     var onDetect: (String) -> Void
 
     func makeUIViewController(context: Context) -> QRScannerViewController {
         let vc = QRScannerViewController()
         vc.onDetect = onDetect
+        vc.isPaused = isPaused
         return vc
     }
 
-    func updateUIViewController(_ uiViewController: QRScannerViewController, context: Context) {}
+    func updateUIViewController(_ uiViewController: QRScannerViewController, context: Context) {
+        uiViewController.isPaused = isPaused
+    }
 }
 
 private final class QRScannerViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
     var onDetect: ((String) -> Void)?
+    var isPaused = false
     private let session = AVCaptureSession()
     private var previewLayer: AVCaptureVideoPreviewLayer?
     private var didEmit = false
@@ -298,11 +303,11 @@ private final class QRScannerViewController: UIViewController, AVCaptureMetadata
         let detected = (metadataObjects.first as? AVMetadataMachineReadableCodeObject)?.stringValue
         guard let str = detected else { return }
         Task { @MainActor [weak self] in
-            guard let self, !self.didEmit else { return }
+            guard let self, !self.didEmit, !self.isPaused else { return }
             self.didEmit = true
             IOSHaptics.medium()
             self.onDetect?(str)
-            try? await Task.sleep(for: .milliseconds(2500))
+            try? await Task.sleep(for: .milliseconds(3000))
             self.didEmit = false
         }
     }

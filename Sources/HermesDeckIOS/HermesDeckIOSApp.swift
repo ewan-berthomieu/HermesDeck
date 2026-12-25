@@ -2,9 +2,11 @@ import SwiftUI
 
 @main
 struct HermesDeckIOSApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var connection = ConnectionManager()
     @StateObject private var chatVM = ChatViewModel()
     @StateObject private var voice = VoiceController()
+    @StateObject private var phoneNode = PhoneNodeClient(capabilities: PhoneCapabilities())
     @State private var selectedTab = 0
 
     var body: some Scene {
@@ -25,7 +27,7 @@ struct HermesDeckIOSApp: App {
                 .badge(chatVM.pendingApproval != nil ? 1 : 0)
                 .tag(1)
 
-                MacDeckView(connection: connection)
+                MacDeckView(connection: connection, phoneNode: phoneNode)
                     .tabItem {
                         Label("Mac Deck", systemImage: "desktopcomputer")
                     }
@@ -40,6 +42,19 @@ struct HermesDeckIOSApp: App {
             .tint(IOSTheme.accent)
             .onAppear {
                 chatVM.bind(connection: connection)
+                phoneNode.updateConnection(baseURL: connection.baseURL, token: connection.token, isPaired: connection.isPaired)
+            }
+            .onChange(of: connection.baseURL) { _, newURL in
+                phoneNode.updateConnection(baseURL: newURL, token: connection.token, isPaired: connection.isPaired)
+            }
+            .onChange(of: connection.isPaired) { _, paired in
+                phoneNode.updateConnection(baseURL: connection.baseURL, token: connection.token, isPaired: paired)
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {
+                    Task { await connection.checkHealth() }
+                    phoneNode.reconnectIfNeeded()
+                }
             }
             .sheet(isPresented: $connection.showPairingSheet) {
                 QRScannerSheet(connection: connection)
