@@ -84,15 +84,6 @@ struct ChatView: View {
                         }
                     }
                 }
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button {
-                        isComposerFocused = false
-                        isSteerFocused = false
-                    } label: {
-                        Label("Fermer", systemImage: "keyboard.chevron.compact.down")
-                    }
-                }
             }
             .sheet(isPresented: $showSessions) {
                 sessionsSheet
@@ -231,6 +222,20 @@ struct ChatView: View {
                     .iosGlassPill(tint: IOSTheme.secondaryAccent)
                     .disabled(chatVM.steerText.trimmingCharacters(in: .whitespaces).isEmpty)
 
+                    if isSteerFocused {
+                        Button {
+                            isSteerFocused = false
+                        } label: {
+                            Image(systemName: "keyboard.chevron.compact.down")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 32, height: 32)
+                                .background(Color(uiColor: .tertiarySystemFill), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Fermer le clavier")
+                    }
+
                     Button {
                         chatVM.stopActiveRun()
                     } label: {
@@ -334,9 +339,13 @@ struct ChatView: View {
                             isComposerFocused = false
                         } label: {
                             Image(systemName: "keyboard.chevron.compact.down")
-                                .font(.body)
+                                .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.secondary)
+                                .frame(width: 32, height: 32)
+                                .background(Color(uiColor: .tertiarySystemFill), in: Circle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Fermer le clavier")
                     }
 
                     Button {

@@ -257,9 +257,16 @@ final class CompanionServer: @unchecked Sendable {
                 release()
             }
         }
+        let timeoutCanceller = WorkCanceller(timeoutWork)
         queue.asyncAfter(deadline: .now() + 15.0, execute: timeoutWork)
         conn.start(queue: queue)
-        receiveHTTPRequest(conn: conn, buffer: Data(), expectedBodyLength: nil, headerEnd: nil, completed: headerReceived, timeoutWork: timeoutWork, release: release)
+        receiveHTTPRequest(conn: conn, buffer: Data(), expectedBodyLength: nil, headerEnd: nil, completed: headerReceived, timeoutCanceller: timeoutCanceller, release: release)
+    }
+
+    private final class WorkCanceller: @unchecked Sendable {
+        private let item: DispatchWorkItem
+        init(_ item: DispatchWorkItem) { self.item = item }
+        func cancel() { item.cancel() }
     }
 
     private static let maxRequestBytes = 24 * 1024 * 1024 // 24 MB (allows base64 vision images)
@@ -271,12 +278,12 @@ final class CompanionServer: @unchecked Sendable {
         expectedBodyLength: Int?,
         headerEnd: Int?,
         completed: AtomicFlag,
-        timeoutWork: DispatchWorkItem,
+        timeoutCanceller: WorkCanceller,
         release: @escaping @Sendable () -> Void
     ) {
         conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] chunk, _, isComplete, error in
             guard let self else {
-                timeoutWork.cancel()
+                timeoutCanceller.cancel()
                 conn.cancel()
                 release()
                 return
@@ -288,7 +295,7 @@ final class CompanionServer: @unchecked Sendable {
             }
             if buf.count > Self.maxRequestBytes {
                 completed.set()
-                timeoutWork.cancel()
+                timeoutCanceller.cancel()
                 self.sendJSON(conn: conn, status: 413, message: "Payload too large", release: release)
                 return
             }
@@ -314,7 +321,7 @@ final class CompanionServer: @unchecked Sendable {
                     contentLen = max(0, len)
                 } else {
                     completed.set()
-                    timeoutWork.cancel()
+                    timeoutCanceller.cancel()
                     self.sendJSON(conn: conn, status: 400, message: "Invalid headers", release: release)
                     return
                 }
@@ -324,7 +331,7 @@ final class CompanionServer: @unchecked Sendable {
                 let totalNeeded = hEnd + contentLen
                 if buf.count >= totalNeeded {
                     completed.set()
-                    timeoutWork.cancel()
+                    timeoutCanceller.cancel()
                     guard let req = Self.parseRequest(from: buf, headerEnd: hEnd, contentLength: contentLen) else {
                         self.sendJSON(conn: conn, status: 400, message: "Malformed HTTP request", release: release)
                         return
@@ -338,13 +345,13 @@ final class CompanionServer: @unchecked Sendable {
 
             if isComplete || error != nil {
                 completed.set()
-                timeoutWork.cancel()
+                timeoutCanceller.cancel()
                 conn.cancel()
                 release()
                 return
             }
 
-            self.receiveHTTPRequest(conn: conn, buffer: buf, expectedBodyLength: contentLen, headerEnd: hEnd, completed: completed, timeoutWork: timeoutWork, release: release)
+            self.receiveHTTPRequest(conn: conn, buffer: buf, expectedBodyLength: contentLen, headerEnd: hEnd, completed: completed, timeoutCanceller: timeoutCanceller, release: release)
         }
     }
 
@@ -909,27 +916,27 @@ final class CompanionServer: @unchecked Sendable {
     // MARK: - Non-blocking Home Assistant iPhone Push Hook
 
     private func handlePushHook(frame: SSEFrame, runIdFallback: String?, elapsed: TimeInterval, disconnected: Bool) {
+        let phoneActiveInForeground = phoneNodeHub.currentStatus().connected
         let evt = HermesRunEventDTO.parse(frame: frame)
         switch evt {
         case .approvalRequest(let ap):
+            guard disconnected || !phoneActiveInForeground else { return }
             let rid = ap.runId.isEmpty ? (runIdFallback ?? "") : ap.runId
             let sub = rid.isEmpty ? "Approbation" : "hermesdeck://run/\(rid)"
             let body = ap.command.isEmpty ? (ap.description.isEmpty ? "Action agent en attente" : ap.description) : ap.command
             fireMacNotify(title: "HermesDeck — Approbation requise", message: String(body.prefix(160)), subtitle: sub)
 
         case .runCompleted:
-            if disconnected || elapsed >= 15.0 {
-                let rid = runIdFallback ?? ""
-                let sub = rid.isEmpty ? "Tâche terminée" : "hermesdeck://run/\(rid)"
-                fireMacNotify(title: "HermesDeck — Tâche terminée", message: "Votre agent a terminé sa réponse.", subtitle: sub)
-            }
+            guard disconnected && !phoneActiveInForeground && elapsed >= 10.0 else { return }
+            let rid = runIdFallback ?? ""
+            let sub = rid.isEmpty ? "Tâche terminée" : "hermesdeck://run/\(rid)"
+            fireMacNotify(title: "HermesDeck — Tâche terminée", message: "Votre agent a terminé sa réponse.", subtitle: sub)
 
         case .runFailed(let msg):
-            if disconnected || elapsed >= 10.0 {
-                let rid = runIdFallback ?? ""
-                let sub = rid.isEmpty ? "Erreur" : "hermesdeck://run/\(rid)"
-                fireMacNotify(title: "HermesDeck — Erreur run", message: String(msg.prefix(160)), subtitle: sub)
-            }
+            guard disconnected && !phoneActiveInForeground && elapsed >= 10.0 else { return }
+            let rid = runIdFallback ?? ""
+            let sub = rid.isEmpty ? "Erreur" : "hermesdeck://run/\(rid)"
+            fireMacNotify(title: "HermesDeck — Erreur run", message: String(msg.prefix(160)), subtitle: sub)
 
         default:
             break
