@@ -33,7 +33,7 @@ struct HermesDeckIOSApp: App {
                     }
                     .tag(2)
 
-                BrainCronsView(connection: connection)
+                BrainCronsView(connection: connection, phoneNode: phoneNode)
                     .tabItem {
                         Label("Cerveau", systemImage: "brain.head.profile")
                     }
@@ -43,16 +43,23 @@ struct HermesDeckIOSApp: App {
             .onAppear {
                 chatVM.bind(connection: connection)
                 phoneNode.updateConnection(baseURL: connection.baseURL, token: connection.token, isPaired: connection.isPaired)
+                Task { await phoneNode.syncContextToBrain(using: connection, force: false) }
             }
             .onChange(of: connection.baseURL) { _, newURL in
                 phoneNode.updateConnection(baseURL: newURL, token: connection.token, isPaired: connection.isPaired)
             }
             .onChange(of: connection.isPaired) { _, paired in
                 phoneNode.updateConnection(baseURL: connection.baseURL, token: connection.token, isPaired: paired)
+                if paired {
+                    Task { await phoneNode.syncContextToBrain(using: connection, force: false) }
+                }
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
-                    Task { await connection.checkHealth() }
+                    Task {
+                        await connection.checkHealth()
+                        await phoneNode.syncContextToBrain(using: connection, force: false)
+                    }
                     phoneNode.reconnectIfNeeded()
                 }
             }

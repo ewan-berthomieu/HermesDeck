@@ -17,6 +17,39 @@ final class PhoneNodeClient: ObservableObject {
     @Published var isConnected = false
     @Published var activityLog: [PhoneNodeLogEntry] = []
 
+    // Auto-Sync Cerveau (strictly additive, zero Mac duplication by default)
+    @Published var autoSyncEnabled: Bool {
+        didSet { UserDefaults.standard.set(autoSyncEnabled, forKey: SyncKeys.autoSync) }
+    }
+    @Published var syncLocation: Bool {
+        didSet { UserDefaults.standard.set(syncLocation, forKey: SyncKeys.location) }
+    }
+    @Published var syncActivity: Bool {
+        didSet { UserDefaults.standard.set(syncActivity, forKey: SyncKeys.activity) }
+    }
+    @Published var syncReminders: Bool {
+        didSet { UserDefaults.standard.set(syncReminders, forKey: SyncKeys.reminders) }
+    }
+    @Published var syncDeviceState: Bool {
+        didSet { UserDefaults.standard.set(syncDeviceState, forKey: SyncKeys.deviceState) }
+    }
+    @Published var syncCalendar: Bool {
+        didSet { UserDefaults.standard.set(syncCalendar, forKey: SyncKeys.calendar) }
+    }
+    @Published var lastBrainSyncAt: Date?
+    @Published var lastBrainSyncSummary: String = ""
+    @Published var isSyncingBrain = false
+
+    private enum SyncKeys {
+        static let autoSync = "hd_sync_auto"
+        static let location = "hd_sync_location"
+        static let activity = "hd_sync_activity"
+        static let reminders = "hd_sync_reminders"
+        static let deviceState = "hd_sync_device_state"
+        static let calendar = "hd_sync_calendar"
+        static let lastSync = "hd_sync_last_ts"
+    }
+
     let capabilities: PhoneCapabilities
     private var task: URLSessionWebSocketTask?
     private var reconnectTask: Task<Void, Never>?
@@ -39,7 +72,54 @@ final class PhoneNodeClient: ObservableObject {
 
     init(capabilities: PhoneCapabilities) {
         self.capabilities = capabilities
+        let d = UserDefaults.standard
+        self.autoSyncEnabled = d.object(forKey: SyncKeys.autoSync) as? Bool ?? true
+        self.syncLocation = d.object(forKey: SyncKeys.location) as? Bool ?? true
+        self.syncActivity = d.object(forKey: SyncKeys.activity) as? Bool ?? true
+        self.syncReminders = d.object(forKey: SyncKeys.reminders) as? Bool ?? true
+        self.syncDeviceState = d.object(forKey: SyncKeys.deviceState) as? Bool ?? true
+        // Disabled by default so we never duplicate Mac iCloud Calendar!
+        self.syncCalendar = d.object(forKey: SyncKeys.calendar) as? Bool ?? false
+        if let ts = d.object(forKey: SyncKeys.lastSync) as? Double, ts > 0 {
+            self.lastBrainSyncAt = Date(timeIntervalSince1970: ts)
+        }
         UIDevice.current.isBatteryMonitoringEnabled = true
+    }
+
+    func syncContextToBrain(using connection: ConnectionManager, force: Bool = false) async {
+        guard connection.isPaired, let client = connection.client else { return }
+        if !force {
+            guard autoSyncEnabled else { return }
+            if let last = lastBrainSyncAt, Date().timeIntervalSince(last) < 1800 {
+                return // throttled to 1x / 30 min
+            }
+        }
+        guard !isSyncingBrain else { return }
+        isSyncingBrain = true
+        defer { isSyncingBrain = false }
+
+        let entries = await capabilities.collectExclusiveContext(
+            includeLocation: syncLocation,
+            includeActivity: syncActivity,
+            includeReminders: syncReminders,
+            includeDeviceState: syncDeviceState,
+            includeCalendar: syncCalendar
+        )
+        guard !entries.isEmpty else {
+            lastBrainSyncSummary = "Aucune donnée exclusive disponible (vérifiez les permissions)."
+            return
+        }
+        do {
+            let res = try await client.syncIPhoneContext(IPhoneContextSyncRequest(entries: entries))
+            let now = Date()
+            lastBrainSyncAt = now
+            UserDefaults.standard.set(now.timeIntervalSince1970, forKey: SyncKeys.lastSync)
+            lastBrainSyncSummary = res.message
+            if force { IOSHaptics.success() }
+        } catch {
+            lastBrainSyncSummary = "Échec sync : \(error.localizedDescription)"
+            if force { IOSHaptics.error() }
+        }
     }
 
     func updateConnection(baseURL: String, token: String, isPaired: Bool) {

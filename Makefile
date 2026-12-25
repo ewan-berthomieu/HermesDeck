@@ -47,8 +47,8 @@ app: build icon
 		'  <key>CFBundleExecutable</key><string>$(APP_NAME)</string>' \
 		'  <key>CFBundleIconFile</key><string>AppIcon</string>' \
 		'  <key>CFBundlePackageType</key><string>APPL</string>' \
-		'  <key>CFBundleShortVersionString</key><string>2.4.0</string>' \
-		'  <key>CFBundleVersion</key><string>240</string>' \
+		'  <key>CFBundleShortVersionString</key><string>2.5.0</string>' \
+		'  <key>CFBundleVersion</key><string>250</string>' \
 		'  <key>LSMinimumSystemVersion</key><string>14.0</string>' \
 		'  <key>LSUIElement</key><true/>' \
 		'  <key>NSHighResolutionCapable</key><true/>' \

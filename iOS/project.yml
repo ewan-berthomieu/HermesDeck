@@ -32,8 +32,8 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: HermesDeck
-        CFBundleShortVersionString: "1.1.0"
-        CFBundleVersion: "2"
+        CFBundleShortVersionString: "1.2.0"
+        CFBundleVersion: "3"
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -59,10 +59,11 @@ targets:
         NSRemindersUsageDescription: "Permet à votre agent Hermes de lire, créer et cocher vos rappels."
         NSContactsUsageDescription: "Permet à votre agent Hermes de rechercher un contact à votre demande."
         NSLocationWhenInUseUsageDescription: "Permet à votre agent Hermes d'obtenir votre position GPS actuelle à votre demande."
+        NSMotionUsageDescription: "Permet à votre agent Hermes de connaître vos pas, distance et activité physique du jour (sans doublon avec le Mac)."
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.hermesdeck.ios
         PRODUCT_NAME: HermesDeckIOS
-        MARKETING_VERSION: "1.1.0"
-        CURRENT_PROJECT_VERSION: "2"
+        MARKETING_VERSION: "1.2.0"
+        CURRENT_PROJECT_VERSION: "3"
         CODE_SIGN_STYLE: Automatic

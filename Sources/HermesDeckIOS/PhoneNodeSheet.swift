@@ -48,6 +48,9 @@ struct PhoneNodeSheet: View {
                     permRow("Contacts", state: phoneNode.capabilities.contactsState) {
                         Task { await phoneNode.capabilities.requestContactsAccess(); phoneNode.sendHello() }
                     }
+                    permRow("Activité / Podomètre", state: phoneNode.capabilities.motionState) {
+                        Task { await phoneNode.capabilities.requestMotionAccess(); phoneNode.sendHello() }
+                    }
                     Button {
                         phoneNode.capabilities.openAppSettings()
                     } label: {
@@ -58,6 +61,39 @@ struct PhoneNodeSheet: View {
                     Text("Permissions accordées à Hermes")
                 } footer: {
                     Text("Par sécurité, iOS ne permet pas à une app de réafficher une alerte refusée : utilisez le bouton ci-dessus pour réactiver une permission.")
+                }
+
+                Section {
+                    Toggle("Auto-sync (max 1× / 30 min)", isOn: $phoneNode.autoSyncEnabled)
+                    Toggle("Position & fuseau horaire", isOn: $phoneNode.syncLocation)
+                    Toggle("Activité & pas du jour (CoreMotion)", isOn: $phoneNode.syncActivity)
+                    Toggle("Rappels actifs (exclusif iPhone)", isOn: $phoneNode.syncReminders)
+                    Toggle("État mobile (Wi-Fi/5G, batterie)", isOn: $phoneNode.syncDeviceState)
+                    Toggle("Agenda secondaire (hors iCloud)", isOn: $phoneNode.syncCalendar)
+
+                    Button {
+                        Task { await phoneNode.syncContextToBrain(using: connection, force: true) }
+                    } label: {
+                        HStack {
+                            Label("Synchroniser vers Cerveau", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            if phoneNode.isSyncingBrain {
+                                ProgressView()
+                            }
+                        }
+                    }
+                    .disabled(phoneNode.isSyncingBrain || !connection.isPaired)
+
+                    if !phoneNode.lastBrainSyncSummary.isEmpty {
+                        Text(phoneNode.lastBrainSyncSummary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("Enrichissement Cerveau (anti-doublons Mac)")
+                } footer: {
+                    Text("iMessage, WhatsApp, Contacts et l'agenda iCloud sont déjà gérés par le Mac. L'agenda secondaire reste donc désactivé par défaut pour éviter tout doublon.")
                 }
 
                 Section("Raccourcis Apple autorisés (liste blanche)") {

@@ -260,6 +260,11 @@ public final class MCPPhoneBridgeServer: @unchecked Sendable {
             "inputSchema": ["type": "object", "properties": [:] as [String: Any]],
         ],
         [
+            "name": "iphone_activity_get",
+            "description": "Récupère l'activité physique du jour (pas, distance, étages montés) via le podomètre CoreMotion de l'iPhone.",
+            "inputSchema": ["type": "object", "properties": [:] as [String: Any]],
+        ],
+        [
             "name": "iphone_contacts_search",
             "description": "Recherche un contact sur l'iPhone par nom, téléphone ou e-mail.",
             "inputSchema": [

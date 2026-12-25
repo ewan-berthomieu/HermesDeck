@@ -3,6 +3,7 @@ import SwiftUI
 
 struct BrainCronsView: View {
     @ObservedObject var connection: ConnectionManager
+    @ObservedObject var phoneNode: PhoneNodeClient
 
     @State private var segment = 0
     @State private var stats = BrainStatsDTO()
@@ -132,6 +133,26 @@ struct BrainCronsView: View {
 
             List {
                 Section {
+                    Button {
+                        Task {
+                            await phoneNode.syncContextToBrain(using: connection, force: true)
+                            if !phoneNode.lastBrainSyncSummary.isEmpty {
+                                showToast(phoneNode.lastBrainSyncSummary)
+                            }
+                            await reloadAll()
+                        }
+                    } label: {
+                        HStack {
+                            Image(systemName: "iphone.and.arrow.forward")
+                                .foregroundStyle(IOSTheme.secondaryAccent)
+                            Text(phoneNode.isSyncingBrain ? "Sync iPhone en cours…" : "Synchroniser iPhone → Cerveau")
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            if phoneNode.isSyncingBrain { ProgressView() }
+                        }
+                    }
+                    .disabled(phoneNode.isSyncingBrain)
+
                     Button {
                         Task { await triggerIngest() }
                     } label: {

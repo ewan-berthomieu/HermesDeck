@@ -313,7 +313,7 @@ final class CompanionServer: @unchecked Sendable {
             let payload: [String: Any] = [
                 "ok": true,
                 "hostName": CompanionAuth.hostDisplayName(),
-                "version": "2.3.0",
+                "version": "2.5.0",
             ]
             sendJSONObject(conn: conn, status: 200, object: payload, release: release)
             return
@@ -454,6 +454,46 @@ final class CompanionServer: @unchecked Sendable {
             } else {
                 sendEncodable(conn: conn, status: 500, value: RemoteActionResponse(ok: false, message: "Erreur SQLite"), release: release)
             }
+
+        case ("POST", "/api/brain/sync-iphone"):
+            guard let body = try? decoder.decode(IPhoneContextSyncRequest.self, from: req.body) else {
+                sendJSON(conn: conn, status: 400, message: "Invalid iphone sync payload", release: release)
+                return
+            }
+            let counts = await MainActor.run { () -> (Int, Int, Int) in
+                var ins = 0
+                var upd = 0
+                var unc = 0
+                for entry in body.entries {
+                    let s = entry.subject.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let c = entry.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !s.isEmpty, !c.isEmpty else { continue }
+                    switch store.brainDB.upsertContextMemory(
+                        subject: s,
+                        kind: "fact",
+                        content: c,
+                        tags: entry.tags,
+                        importance: entry.importance,
+                        source: "iphone_context"
+                    ) {
+                    case .inserted: ins += 1
+                    case .updated: upd += 1
+                    case .unchanged: unc += 1
+                    case .failed: break
+                    }
+                }
+                if ins > 0 || upd > 0 {
+                    store.refreshAll(force: true)
+                }
+                return (ins, upd, unc)
+            }
+            let msg = "Cerveau iPhone : \(counts.0) ajouté(s), \(counts.1) mis à jour, \(counts.2) inchangé(s)"
+            sendEncodable(
+                conn: conn,
+                status: 200,
+                value: IPhoneContextSyncResponse(ok: true, inserted: counts.0, updated: counts.1, unchanged: counts.2, message: msg),
+                release: release
+            )
 
         case ("POST", "/api/brain/ingest"):
             await MainActor.run { store.runConversationIngest() }

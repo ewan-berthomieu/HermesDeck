@@ -403,6 +403,121 @@ public final class BrainDatabase: @unchecked Sendable {
         return sqlite3_last_insert_rowid(conn)
     }
 
+    public enum UpsertOutcome: Equatable, Sendable {
+        case inserted(Int64)
+        case updated(Int64)
+        case unchanged(Int64)
+        case failed
+    }
+
+    /// Deduplicating upsert keyed by `(subject, source_session)` on active rows.
+    /// Avoids duplicate entries and archive bloat when syncing recurring context snapshots.
+    @discardableResult
+    public func upsertContextMemory(
+        subject: String,
+        kind: String = "fact",
+        content: String,
+        tags: String = "",
+        importance: Int = 5,
+        source: String = "iphone_context"
+    ) -> UpsertOutcome {
+        let cleanSubject = subject.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanSubject.isEmpty, !cleanContent.isEmpty else { return .failed }
+        let cleanKind = kind.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "fact" : kind.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTags = tags.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clampedImp = min(10, max(1, importance))
+        let now = Date().timeIntervalSince1970
+
+        lock.lock()
+        defer { lock.unlock() }
+        guard let conn = openConnection() else { return .failed }
+        defer { sqlite3_close(conn) }
+
+        // 1. Check latest active row matching (subject, source_session)
+        var existingId: Int64?
+        var existingContent = ""
+        do {
+            let findSQL = """
+            SELECT id, content FROM memories
+            WHERE superseded_by IS NULL AND subject = ? AND source_session = ?
+            ORDER BY id DESC LIMIT 1;
+            """
+            var stmt: OpaquePointer?
+            defer { sqlite3_finalize(stmt) }
+            if sqlite3_prepare_v2(conn, findSQL, -1, &stmt, nil) == SQLITE_OK, let s = stmt {
+                sqlite3_bind_text(s, 1, cleanSubject, -1, sqliteTransient)
+                sqlite3_bind_text(s, 2, source, -1, sqliteTransient)
+                if sqlite3_step(s) == SQLITE_ROW {
+                    existingId = sqlite3_column_int64(s, 0)
+                    existingContent = columnString(s, index: 1)
+                }
+            }
+        }
+
+        // 2. If identical content already stored, just touch updated_at
+        if let eid = existingId, existingContent == cleanContent {
+            let touchSQL = "UPDATE memories SET updated_at = ? WHERE id = ?;"
+            var stmt: OpaquePointer?
+            defer { sqlite3_finalize(stmt) }
+            if sqlite3_prepare_v2(conn, touchSQL, -1, &stmt, nil) == SQLITE_OK, let s = stmt {
+                sqlite3_bind_double(s, 1, now)
+                sqlite3_bind_int64(s, 2, eid)
+                sqlite3_step(s)
+            }
+            return .unchanged(eid)
+        }
+
+        // 3. Insert fresh snapshot row
+        let insertSQL = """
+        INSERT INTO memories (kind, subject, content, tags, importance, source_session, created_at, updated_at, last_accessed_at, access_count, superseded_by, embedding)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?);
+        """
+        var newId: Int64?
+        do {
+            var stmt: OpaquePointer?
+            defer { sqlite3_finalize(stmt) }
+            guard sqlite3_prepare_v2(conn, insertSQL, -1, &stmt, nil) == SQLITE_OK, let s = stmt else {
+                return .failed
+            }
+            sqlite3_bind_text(s, 1, cleanKind, -1, sqliteTransient)
+            sqlite3_bind_text(s, 2, cleanSubject, -1, sqliteTransient)
+            sqlite3_bind_text(s, 3, cleanContent, -1, sqliteTransient)
+            sqlite3_bind_text(s, 4, cleanTags, -1, sqliteTransient)
+            sqlite3_bind_int(s, 5, Int32(clampedImp))
+            sqlite3_bind_text(s, 6, source, -1, sqliteTransient)
+            sqlite3_bind_double(s, 7, now)
+            sqlite3_bind_double(s, 8, now)
+            sqlite3_bind_double(s, 9, now)
+            var emptyByte: UInt8 = 0
+            sqlite3_bind_blob(s, 10, &emptyByte, 0, sqliteTransient)
+            guard sqlite3_step(s) == SQLITE_DONE else { return .failed }
+            newId = sqlite3_last_insert_rowid(conn)
+        }
+
+        guard let insertedId = newId else { return .failed }
+
+        // 4. Supersede any previous active rows with the same (subject, source_session)
+        if existingId != nil {
+            let supSQL = """
+            UPDATE memories SET superseded_by = ?, updated_at = ?
+            WHERE superseded_by IS NULL AND subject = ? AND source_session = ? AND id != ?;
+            """
+            var stmt: OpaquePointer?
+            defer { sqlite3_finalize(stmt) }
+            if sqlite3_prepare_v2(conn, supSQL, -1, &stmt, nil) == SQLITE_OK, let s = stmt {
+                sqlite3_bind_int64(s, 1, insertedId)
+                sqlite3_bind_double(s, 2, now)
+                sqlite3_bind_text(s, 3, cleanSubject, -1, sqliteTransient)
+                sqlite3_bind_text(s, 4, source, -1, sqliteTransient)
+                sqlite3_bind_int64(s, 5, insertedId)
+                sqlite3_step(s)
+            }
+            return .updated(insertedId)
+        }
+        return .inserted(insertedId)
+    }
+
     @discardableResult
     public func forget(id: Int) -> Bool {
         let now = Date().timeIntervalSince1970

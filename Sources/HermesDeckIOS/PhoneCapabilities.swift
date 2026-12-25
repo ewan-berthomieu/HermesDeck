@@ -1,8 +1,10 @@
 import Contacts
 import CoreLocation
+import CoreMotion
 import EventKit
 import Foundation
 import HermesDeckCore
+import Network
 import UIKit
 
 enum PhonePermissionState: Equatable {
@@ -17,16 +19,19 @@ final class PhoneCapabilities: NSObject, ObservableObject, CLLocationManagerDele
     @Published var remindersState: PhonePermissionState = .notDetermined
     @Published var contactsState: PhonePermissionState = .notDetermined
     @Published var locationState: PhonePermissionState = .notDetermined
+    @Published var motionState: PhonePermissionState = .notDetermined
     @Published var allowedShortcuts: [String] = []
 
     var calendarAuthorized: Bool { calendarState == .authorized }
     var remindersAuthorized: Bool { remindersState == .authorized }
     var contactsAuthorized: Bool { contactsState == .authorized }
     var locationAuthorized: Bool { locationState == .authorized }
+    var motionAuthorized: Bool { motionState == .authorized }
 
     private let eventStore = EKEventStore()
     private let contactStore = CNContactStore()
     private let locationManager = CLLocationManager()
+    private let pedometer = CMPedometer()
     private var locationContinuation: CheckedContinuation<CLLocation, Error>?
     private let shortcutsKey = "hermesdeck_allowed_shortcuts"
 
@@ -59,6 +64,15 @@ final class PhoneCapabilities: NSObject, ObservableObject, CLLocationManagerDele
         case .notDetermined: locationState = .notDetermined
         default: locationState = .denied
         }
+        if CMPedometer.isStepCountingAvailable() {
+            switch CMPedometer.authorizationStatus() {
+            case .authorized: motionState = .authorized
+            case .notDetermined: motionState = .notDetermined
+            default: motionState = .denied
+            }
+        } else {
+            motionState = .denied
+        }
     }
 
     func openAppSettings() {
@@ -72,6 +86,7 @@ final class PhoneCapabilities: NSObject, ObservableObject, CLLocationManagerDele
         if remindersAuthorized { caps.append("reminders") }
         if contactsAuthorized { caps.append("contacts") }
         if locationAuthorized { caps.append("location") }
+        if motionAuthorized { caps.append("activity") }
         return caps
     }
 
@@ -116,6 +131,16 @@ final class PhoneCapabilities: NSObject, ObservableObject, CLLocationManagerDele
         locationManager.requestWhenInUseAuthorization()
     }
 
+    func requestMotionAccess() async {
+        refreshPermissionStates()
+        if motionState == .denied {
+            openAppSettings()
+            return
+        }
+        _ = await getTodayActivity()
+        refreshPermissionStates()
+    }
+
     // MARK: - Shortcuts Whitelist
 
     func addShortcut(_ name: String) {
@@ -150,6 +175,8 @@ final class PhoneCapabilities: NSObject, ObservableObject, CLLocationManagerDele
             return await completeReminder(args: args)
         case "iphone_location_get":
             return await getCurrentLocation()
+        case "iphone_activity_get":
+            return await getActivityToolResponse()
         case "iphone_contacts_search":
             return searchContacts(query: (args["query"] as? String) ?? "")
         case "iphone_clipboard_get":
@@ -422,6 +449,183 @@ final class PhoneCapabilities: NSObject, ObservableObject, CLLocationManagerDele
     }
 
     // MARK: - Helpers
+
+    // MARK: - CoreMotion Activity & Deduplicated Exclusive Brain Context
+
+    func getTodayActivity() async -> (steps: Int, distanceMeters: Double, floorsAscended: Int)? {
+        guard CMPedometer.isStepCountingAvailable() else { return nil }
+        let startOfDay = Calendar.current.startOfDay(for: Date())
+        let now = Date()
+        let meter = pedometer
+        return await withCheckedContinuation { cont in
+            meter.queryPedometerData(from: startOfDay, to: now) { data, _ in
+                guard let data else {
+                    cont.resume(returning: nil)
+                    return
+                }
+                cont.resume(returning: (
+                    steps: data.numberOfSteps.intValue,
+                    distanceMeters: data.distance?.doubleValue ?? 0,
+                    floorsAscended: data.floorsAscended?.intValue ?? 0
+                ))
+            }
+        }
+    }
+
+    private func getActivityToolResponse() async -> PhoneNodeInvokeResponse {
+        guard let act = await getTodayActivity() else {
+            return PhoneNodeInvokeResponse(ok: false, error: "Données Podomètre indisponibles ou permission Mouvement refusée.")
+        }
+        return jsonOK([
+            "steps": act.steps,
+            "distance_km": Double(String(format: "%.2f", act.distanceMeters / 1000.0)) ?? 0,
+            "floors_ascended": act.floorsAscended,
+        ])
+    }
+
+    private func currentNetworkTransport() async -> String {
+        await withCheckedContinuation { cont in
+            let monitor = NWPathMonitor()
+            let queue = DispatchQueue(label: "com.hermesdeck.ios.netprobe")
+            final class Once: @unchecked Sendable {
+                private let lock = NSLock()
+                private var done = false
+                func take() -> Bool {
+                    lock.lock(); defer { lock.unlock() }
+                    if done { return false }
+                    done = true
+                    return true
+                }
+            }
+            let once = Once()
+            monitor.pathUpdateHandler = { path in
+                guard once.take() else { return }
+                let label: String
+                if path.usesInterfaceType(.wifi) { label = "Wi-Fi" }
+                else if path.usesInterfaceType(.cellular) { label = "Cellulaire" }
+                else if path.usesInterfaceType(.wiredEthernet) { label = "Ethernet" }
+                else if path.status == .satisfied { label = "Connecté" }
+                else { label = "Hors ligne" }
+                monitor.cancel()
+                cont.resume(returning: label)
+            }
+            monitor.start(queue: queue)
+        }
+    }
+
+    /// Collects strictly additive iPhone-only signals (avoids duplicating Mac iCloud Calendar, iMessage, WhatsApp, Contacts).
+    func collectExclusiveContext(
+        includeLocation: Bool,
+        includeActivity: Bool,
+        includeReminders: Bool,
+        includeDeviceState: Bool,
+        includeCalendar: Bool
+    ) async -> [IPhoneContextEntryDTO] {
+        refreshPermissionStates()
+        var entries: [IPhoneContextEntryDTO] = []
+        let tz = TimeZone.current.identifier
+        let dayFmt = DateFormatter()
+        dayFmt.dateFormat = "yyyy-MM-dd"
+        let today = dayFmt.string(from: Date())
+
+        // 1. Position / Ville courante (non disponible sur le Mac fixe / fermé)
+        if includeLocation && locationAuthorized {
+            let locResp = await getCurrentLocation()
+            if locResp.ok,
+               let data = locResp.resultJSON.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                let city = (obj["city"] as? String) ?? ""
+                let postal = (obj["postalCode"] as? String) ?? ""
+                let country = (obj["country"] as? String) ?? ""
+                let parts = [city, postal, country].filter { !$0.isEmpty }
+                let label = parts.isEmpty ? "Position GPS détectée" : parts.joined(separator: ", ")
+                entries.append(IPhoneContextEntryDTO(
+                    subject: "Position iPhone",
+                    content: "\(label) · fuseau \(tz) (mis à jour le \(today))",
+                    tags: "iphone,location,context",
+                    importance: 6
+                ))
+            }
+        }
+
+        // 2. Activité physique du jour (CoreMotion — exclusif iPhone)
+        if includeActivity && motionAuthorized, let act = await getTodayActivity(), act.steps > 0 {
+            let km = String(format: "%.2f", act.distanceMeters / 1000.0)
+            let content = "Aujourd'hui (\(today)) : \(act.steps) pas · \(km) km · \(act.floorsAscended) étages montés."
+            entries.append(IPhoneContextEntryDTO(
+                subject: "Activité physique iPhone (aujourd'hui)",
+                content: content,
+                tags: "iphone,activity,pedometer",
+                importance: 5
+            ))
+        }
+
+        // 3. Rappels ouverts (non ingérés par le Mac dans brain.db)
+        if includeReminders && remindersAuthorized {
+            let remResp = await listReminders(listName: nil)
+            if remResp.ok,
+               let data = remResp.resultJSON.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let rows = obj["reminders"] as? [[String: Any]] {
+                let lines = rows.prefix(20).compactMap { r -> String? in
+                    guard let title = r["title"] as? String, !title.isEmpty else { return nil }
+                    if let due = r["due"] as? String, !due.isEmpty {
+                        return "- \(title) (échéance \(due.prefix(10)))"
+                    }
+                    return "- \(title)"
+                }
+                let content = lines.isEmpty ? "Aucun rappel ouvert." : lines.joined(separator: "\n")
+                entries.append(IPhoneContextEntryDTO(
+                    subject: "Rappels actifs (iPhone)",
+                    content: content,
+                    tags: "iphone,reminders,tasks",
+                    importance: 6
+                ))
+            }
+        }
+
+        // 4. État mobile iPhone (Wi-Fi vs Cellulaire, économie d'énergie, batterie)
+        if includeDeviceState {
+            let transport = await currentNetworkTransport()
+            UIDevice.current.isBatteryMonitoringEnabled = true
+            let lvl = UIDevice.current.batteryLevel
+            let batt = lvl >= 0 ? "\(Int((lvl * 100).rounded()))%" : "inconnue"
+            let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled ? " · mode économie actif" : ""
+            entries.append(IPhoneContextEntryDTO(
+                subject: "État mobile iPhone",
+                content: "Réseau : \(transport) · Batterie : \(batt)\(lowPower) · fuseau \(tz).",
+                tags: "iphone,mobile,network",
+                importance: 4
+            ))
+        }
+
+        // 5. Agenda secondaire (DÉSACTIVÉ par défaut pour éviter les doublons iCloud Mac !)
+        if includeCalendar && calendarAuthorized {
+            let start = Date()
+            let end = Calendar.current.date(byAdding: .day, value: 7, to: start) ?? start.addingTimeInterval(7 * 86400)
+            let pred = eventStore.predicateForEvents(withStart: start, end: end, calendars: nil)
+            let events = eventStore.events(matching: pred)
+                .filter { ev in
+                    let src = ev.calendar?.title.lowercased() ?? ""
+                    return !src.contains("icloud") && !src.contains("birthday") && !src.contains("anniversaire")
+                }
+                .sorted { $0.startDate < $1.startDate }
+                .prefix(15)
+            if !events.isEmpty {
+                let df = DateFormatter()
+                df.dateFormat = "dd/MM HH:mm"
+                let lines = events.map { "- \(df.string(from: $0.startDate)) : \($0.title ?? "") (\($0.calendar?.title ?? ""))" }
+                entries.append(IPhoneContextEntryDTO(
+                    subject: "Agenda secondaire iPhone",
+                    content: lines.joined(separator: "\n"),
+                    tags: "iphone,calendar",
+                    importance: 5
+                ))
+            }
+        }
+
+        return entries
+    }
 
     private func jsonOK(_ obj: [String: Any]) -> PhoneNodeInvokeResponse {
         let data = (try? JSONSerialization.data(withJSONObject: obj)) ?? Data("{}".utf8)

@@ -110,3 +110,43 @@ public struct HealthSyncRequest: Codable, Equatable, Sendable {
         self.note = note
     }
 }
+
+// MARK: - Deduplicated iPhone-Exclusive Context -> Brain Sync
+
+public struct IPhoneContextEntryDTO: Codable, Equatable, Sendable {
+    public var subject: String
+    public var content: String
+    public var tags: String
+    public var importance: Int
+
+    public init(subject: String, content: String, tags: String = "iphone", importance: Int = 5) {
+        self.subject = subject
+        self.content = content
+        self.tags = tags
+        self.importance = importance
+    }
+}
+
+public struct IPhoneContextSyncRequest: Codable, Equatable, Sendable {
+    public var entries: [IPhoneContextEntryDTO]
+
+    public init(entries: [IPhoneContextEntryDTO]) {
+        self.entries = entries
+    }
+}
+
+public struct IPhoneContextSyncResponse: Codable, Equatable, Sendable {
+    public var ok: Bool
+    public var inserted: Int
+    public var updated: Int
+    public var unchanged: Int
+    public var message: String
+
+    public init(ok: Bool, inserted: Int, updated: Int, unchanged: Int, message: String) {
+        self.ok = ok
+        self.inserted = inserted
+        self.updated = updated
+        self.unchanged = unchanged
+        self.message = message
+    }
+}

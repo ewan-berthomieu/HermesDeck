@@ -11,6 +11,8 @@ struct ChatView: View {
     @State private var showSessions = false
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var showCamera = false
+    @FocusState private var isComposerFocused: Bool
+    @FocusState private var isSteerFocused: Bool
 
     private let efforts = ["low", "medium", "high", "xhigh"]
 
@@ -68,6 +70,15 @@ struct ChatView: View {
                         } label: {
                             Image(systemName: "square.and.pencil")
                         }
+                    }
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button {
+                        isComposerFocused = false
+                        isSteerFocused = false
+                    } label: {
+                        Label("Fermer", systemImage: "keyboard.chevron.compact.down")
                     }
                 }
             }
@@ -148,6 +159,12 @@ struct ChatView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
             }
+            .scrollDismissesKeyboard(.interactively)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                isComposerFocused = false
+                isSteerFocused = false
+            }
             .onChange(of: chatVM.messages.last?.content) { _, _ in
                 if let last = chatVM.messages.last {
                     withAnimation(.easeOut(duration: 0.15)) {
@@ -168,6 +185,7 @@ struct ChatView: View {
             if chatVM.isStreaming {
                 HStack(spacing: 8) {
                     TextField("Réorienter l'agent (steer)…", text: $chatVM.steerText)
+                        .focused($isSteerFocused)
                         .textFieldStyle(.plain)
                         .font(.subheadline)
                         .padding(.horizontal, 12)
@@ -230,62 +248,91 @@ struct ChatView: View {
                 .padding(.horizontal, 14)
             }
 
-            HStack(spacing: 8) {
-                Menu {
-                    Picker("Effort", selection: $chatVM.reasoningEffort) {
-                        ForEach(efforts, id: \.self) { eff in
-                            Text(eff.uppercased()).tag(eff)
+            VStack(spacing: 8) {
+                TextField("Message à Hermes…", text: $chatVM.draftText, axis: .vertical)
+                    .focused($isComposerFocused)
+                    .lineLimit(1...6)
+                    .textFieldStyle(.plain)
+                    .font(.body)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 4)
+                    .padding(.top, 4)
+
+                HStack(spacing: 12) {
+                    Menu {
+                        Picker("Effort", selection: $chatVM.reasoningEffort) {
+                            ForEach(efforts, id: \.self) { eff in
+                                Text(eff.uppercased()).tag(eff)
+                            }
+                        }
+                    } label: {
+                        Text(chatVM.reasoningEffort.uppercased())
+                            .font(.caption2.weight(.bold).monospaced())
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(IOSTheme.accent.opacity(0.16), in: Capsule())
+                            .foregroundStyle(IOSTheme.accent)
+                    }
+
+                    PhotosPicker(selection: $selectedPhoto, matching: .images) {
+                        Image(systemName: "photo")
+                            .font(.body)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Button {
+                        showCamera = true
+                    } label: {
+                        Image(systemName: "camera")
+                            .font(.body)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Button {
+                        voice.toggleRecording { text in
+                            chatVM.draftText = (chatVM.draftText.isEmpty ? "" : chatVM.draftText + " ") + text
+                        }
+                    } label: {
+                        Image(systemName: voice.isRecording ? "mic.fill" : "mic")
+                            .font(.body)
+                            .foregroundStyle(voice.isRecording ? IOSTheme.statusError : .secondary)
+                    }
+
+                    Spacer()
+
+                    if isComposerFocused {
+                        Button {
+                            isComposerFocused = false
+                        } label: {
+                            Image(systemName: "keyboard.chevron.compact.down")
+                                .font(.body)
+                                .foregroundStyle(.secondary)
                         }
                     }
-                } label: {
-                    Text(chatVM.reasoningEffort.uppercased())
-                        .font(.caption2.weight(.bold).monospaced())
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .iosGlassPill(tint: IOSTheme.accent)
-                }
 
-                PhotosPicker(selection: $selectedPhoto, matching: .images) {
-                    Image(systemName: "photo")
-                        .font(.body)
-                        .foregroundStyle(.secondary)
-                }
-
-                Button {
-                    showCamera = true
-                } label: {
-                    Image(systemName: "camera")
-                        .font(.body)
-                        .foregroundStyle(.secondary)
-                }
-
-                TextField("Message à Hermes…", text: $chatVM.draftText, axis: .vertical)
-                    .lineLimit(1...5)
-                    .textFieldStyle(.plain)
-                    .padding(.vertical, 4)
-
-                Button {
-                    voice.toggleRecording { text in
-                        chatVM.draftText = (chatVM.draftText.isEmpty ? "" : chatVM.draftText + " ") + text
+                    Button {
+                        isComposerFocused = false
+                        chatVM.sendMessage(voice: voice)
+                    } label: {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.system(size: 30))
+                            .foregroundStyle(IOSTheme.accent)
                     }
-                } label: {
-                    Image(systemName: voice.isRecording ? "mic.fill" : "mic")
-                        .font(.body)
-                        .foregroundStyle(voice.isRecording ? IOSTheme.statusError : .secondary)
+                    .disabled(chatVM.isStreaming || (chatVM.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && chatVM.attachedImage == nil))
                 }
-
-                Button {
-                    chatVM.sendMessage(voice: voice)
-                } label: {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 30))
-                        .foregroundStyle(IOSTheme.accent)
-                }
-                .disabled(chatVM.isStreaming || (chatVM.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && chatVM.attachedImage == nil))
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .iosGlassCard(cornerRadius: 22)
+            .padding(.vertical, 10)
+            .background {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(.ultraThinMaterial)
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(IOSTheme.surfaceBorder, lineWidth: 0.8)
+            }
+            .animation(nil, value: chatVM.draftText)
             .padding(.horizontal, 10)
             .padding(.bottom, 8)
         }

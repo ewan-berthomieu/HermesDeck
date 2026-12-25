@@ -426,11 +426,38 @@ final class CoreTests: XCTestCase {
         for toolName in [
             "iphone_status", "iphone_calendar_list", "iphone_calendar_create",
             "iphone_reminders_list", "iphone_reminders_create", "iphone_reminders_complete",
-            "iphone_location_get", "iphone_contacts_search",
+            "iphone_location_get", "iphone_activity_get", "iphone_contacts_search",
             "iphone_clipboard_get", "iphone_clipboard_set", "iphone_shortcut_run"
         ] {
             XCTAssertTrue(toolsResp!.contains(toolName), "Missing MCP tool \(toolName)")
         }
         #endif
+    }
+
+    func testBrainUpsertContextMemoryDeduplication() {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("hd_upsert_\(UUID().uuidString)")
+        let dbPath = tmpDir.appendingPathComponent("brain.db").path
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let db = BrainDatabase(dbPath: dbPath)
+        db.ensureSchema()
+
+        // 1. First write inserts
+        let r1 = db.upsertContextMemory(subject: "Position iPhone", content: "Lyon, 69001, France", tags: "iphone,location", importance: 6, source: "iphone_context")
+        if case .inserted = r1 {} else { XCTFail("Expected inserted, got \(r1)") }
+        XCTAssertEqual(db.stats().active, 1)
+
+        // 2. Identical content stays unchanged (0 duplicates, 0 archive bloat)
+        let r2 = db.upsertContextMemory(subject: "Position iPhone", content: "Lyon, 69001, France", tags: "iphone,location", importance: 6, source: "iphone_context")
+        if case .unchanged = r2 {} else { XCTFail("Expected unchanged, got \(r2)") }
+        XCTAssertEqual(db.stats().active, 1)
+        XCTAssertEqual(db.stats().archived, 0)
+
+        // 3. Updated content supersedes previous row (active count stays 1!)
+        let r3 = db.upsertContextMemory(subject: "Position iPhone", content: "Paris, 75001, France", tags: "iphone,location", importance: 6, source: "iphone_context")
+        if case .updated = r3 {} else { XCTFail("Expected updated, got \(r3)") }
+        XCTAssertEqual(db.stats().active, 1)
+        XCTAssertEqual(db.stats().archived, 1)
+        XCTAssertEqual(db.listMemories(limit: 10).first?.content, "Paris, 75001, France")
     }
 }

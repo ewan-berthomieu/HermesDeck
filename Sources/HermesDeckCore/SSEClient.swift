@@ -366,6 +366,13 @@ public actor RemoteClient {
         return try decoder.decode(RemoteActionResponse.self, from: data)
     }
 
+    public func syncIPhoneContext(_ request: IPhoneContextSyncRequest) async throws -> IPhoneContextSyncResponse {
+        let body = try encoder.encode(request)
+        let req = try makeRequest(path: "/api/brain/sync-iphone", method: "POST", body: body)
+        let data = try await performRaw(req)
+        return try decoder.decode(IPhoneContextSyncResponse.self, from: data)
+    }
+
     public func fetchCrons() async throws -> [CronJobDTO] {
         let req = try makeRequest(path: "/api/crons")
         let data = try await performRaw(req)
