@@ -631,6 +631,405 @@ public struct AgentNotificationUpdateRequest: Codable, Equatable, Sendable {
     }
 }
 
+// MARK: - Meta Muse Local Suite DTOs (v3.0 Mac / v2.0 iOS)
+
+// 1. Sentinel Security & Audit
+public struct SentinelRuleDTO: Codable, Identifiable, Equatable, Sendable {
+    public var id: String { toolPattern }
+    public var toolPattern: String
+    public var accessLevel: String // read, write, external
+    public var policy: String      // auto, ask, deny
+    public var note: String
+    public var updatedAt: Date
+
+    public init(
+        toolPattern: String,
+        accessLevel: String = "read",
+        policy: String = "auto",
+        note: String = "",
+        updatedAt: Date = Date()
+    ) {
+        self.toolPattern = toolPattern
+        self.accessLevel = accessLevel
+        self.policy = policy
+        self.note = note
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct SentinelRuleUpsertRequest: Codable, Equatable, Sendable {
+    public var toolPattern: String
+    public var accessLevel: String
+    public var policy: String
+    public var note: String
+
+    public init(toolPattern: String, accessLevel: String, policy: String, note: String = "") {
+        self.toolPattern = toolPattern
+        self.accessLevel = accessLevel
+        self.policy = policy
+        self.note = note
+    }
+}
+
+public struct SentinelAuditEntryDTO: Codable, Identifiable, Equatable, Sendable {
+    public var id: Int
+    public var tool: String
+    public var accessLevel: String
+    public var decision: String // allowed, asked, denied
+    public var summary: String
+    public var secretName: String?
+    public var source: String
+    public var createdAt: Date
+
+    public init(
+        id: Int,
+        tool: String,
+        accessLevel: String = "read",
+        decision: String = "allowed",
+        summary: String = "",
+        secretName: String? = nil,
+        source: String = "companion",
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.tool = tool
+        self.accessLevel = accessLevel
+        self.decision = decision
+        self.summary = summary
+        self.secretName = secretName
+        self.source = source
+        self.createdAt = createdAt
+    }
+}
+
+// 2. Artifacts Vault
+public struct ArtifactDTO: Codable, Identifiable, Equatable, Sendable {
+    public var id: String { name }
+    public var name: String
+    public var sizeBytes: Int
+    public var mimeType: String
+    public var modifiedAt: Date
+    public var urlPath: String
+
+    public init(name: String, sizeBytes: Int, mimeType: String, modifiedAt: Date = Date(), urlPath: String) {
+        self.name = name
+        self.sizeBytes = sizeBytes
+        self.mimeType = mimeType
+        self.modifiedAt = modifiedAt
+        self.urlPath = urlPath
+    }
+}
+
+public struct ArtifactUploadRequest: Codable, Equatable, Sendable {
+    public var filename: String
+    public var base64Data: String
+
+    public init(filename: String, base64Data: String) {
+        self.filename = filename
+        self.base64Data = base64Data
+    }
+}
+
+// 3. Routines (Crons)
+public struct RoutineCreateRequest: Codable, Equatable, Sendable {
+    public var name: String
+    public var schedule: String
+    public var prompt: String
+    public var enabled: Bool
+
+    public init(name: String, schedule: String, prompt: String, enabled: Bool = true) {
+        self.name = name
+        self.schedule = schedule
+        self.prompt = prompt
+        self.enabled = enabled
+    }
+}
+
+// 4. Transparent Memory ("Oublie ça")
+public struct BrainMemoryUpdateRequest: Codable, Equatable, Sendable {
+    public var kind: String?
+    public var subject: String?
+    public var content: String?
+    public var tags: String?
+    public var importance: Int?
+
+    public init(
+        kind: String? = nil,
+        subject: String? = nil,
+        content: String? = nil,
+        tags: String? = nil,
+        importance: Int? = nil
+    ) {
+        self.kind = kind
+        self.subject = subject
+        self.content = content
+        self.tags = tags
+        self.importance = importance
+    }
+}
+
+public struct BrainForgetTopicRequest: Codable, Equatable, Sendable {
+    public var query: String
+
+    public init(query: String) {
+        self.query = query
+    }
+}
+
+public struct BrainForgetTopicResponse: Codable, Equatable, Sendable {
+    public var ok: Bool
+    public var archivedCount: Int
+    public var message: String
+
+    public init(ok: Bool, archivedCount: Int, message: String) {
+        self.ok = ok
+        self.archivedCount = archivedCount
+        self.message = message
+    }
+}
+
+// 5. Live Browser
+public struct LiveBrowserStatusDTO: Codable, Equatable, Sendable {
+    public var running: Bool
+    public var url: String
+    public var title: String
+    public var pausedForUser: Bool
+    public var hasScreenshot: Bool
+    public var updatedAt: Date?
+
+    public init(
+        running: Bool = false,
+        url: String = "",
+        title: String = "",
+        pausedForUser: Bool = false,
+        hasScreenshot: Bool = false,
+        updatedAt: Date? = nil
+    ) {
+        self.running = running
+        self.url = url
+        self.title = title
+        self.pausedForUser = pausedForUser
+        self.hasScreenshot = hasScreenshot
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct LiveBrowserNavigateRequest: Codable, Equatable, Sendable {
+    public var url: String
+
+    public init(url: String) {
+        self.url = url
+    }
+}
+
+public struct LiveBrowserActionRequest: Codable, Equatable, Sendable {
+    public var action: String // pause, resume, reload, back, close
+    public var x: Double?
+    public var y: Double?
+    public var deltaY: Double?
+
+    public init(action: String, x: Double? = nil, y: Double? = nil, deltaY: Double? = nil) {
+        self.action = action
+        self.x = x
+        self.y = y
+        self.deltaY = deltaY
+    }
+}
+
+// 6. Voice Live TTS
+public struct VoiceTTSRequest: Codable, Equatable, Sendable {
+    public var text: String
+    public var voice: String?
+
+    public init(text: String, voice: String? = nil) {
+        self.text = text
+        self.voice = voice
+    }
+}
+
+// 7. Coaching (Santé / Budget / Wishlist)
+public struct CoachingSummaryDTO: Codable, Equatable, Sendable {
+    public var healthEntries: [BrainMemoryDTO]
+    public var invoices: [String]
+    public var budgetNotes: [BrainMemoryDTO]
+    public var wishlistItems: [String]
+    public var wishlistAlerts: [AgentNotificationDTO]
+
+    public init(
+        healthEntries: [BrainMemoryDTO] = [],
+        invoices: [String] = [],
+        budgetNotes: [BrainMemoryDTO] = [],
+        wishlistItems: [String] = [],
+        wishlistAlerts: [AgentNotificationDTO] = []
+    ) {
+        self.healthEntries = healthEntries
+        self.invoices = invoices
+        self.budgetNotes = budgetNotes
+        self.wishlistItems = wishlistItems
+        self.wishlistAlerts = wishlistAlerts
+    }
+}
+
+// 8. Local Media Studio
+public struct MediaStatusDTO: Codable, Equatable, Sendable {
+    public var available: Bool
+    public var backend: String
+    public var detail: String
+
+    public init(available: Bool = false, backend: String = "none", detail: String = "") {
+        self.available = available
+        self.backend = backend
+        self.detail = detail
+    }
+}
+
+public struct MediaGenerateRequest: Codable, Equatable, Sendable {
+    public var prompt: String
+    public var width: Int
+    public var height: Int
+    public var steps: Int
+
+    public init(prompt: String, width: Int = 768, height: Int = 768, steps: Int = 4) {
+        self.prompt = prompt
+        self.width = width
+        self.height = height
+        self.steps = steps
+    }
+}
+
+public struct MediaGenerateResponse: Codable, Equatable, Sendable {
+    public var ok: Bool
+    public var artifact: ArtifactDTO?
+    public var message: String
+
+    public init(ok: Bool, artifact: ArtifactDTO? = nil, message: String) {
+        self.ok = ok
+        self.artifact = artifact
+        self.message = message
+    }
+}
+
+// 9. Plan Checklist DTO
+public struct AgentPlanStepDTO: Identifiable, Equatable, Sendable {
+    public var id: String
+    public var title: String
+    public var status: String // pending, running, done, failed
+
+    public init(id: String, title: String, status: String) {
+        self.id = id
+        self.title = title
+        self.status = status
+    }
+}
+
+// MARK: - Rich Markdown Block Parser (Pure Foundation)
+
+public enum MarkdownBlock: Equatable, Sendable {
+    case prose(String)
+    case code(language: String, code: String)
+    case table(headers: [String], rows: [[String]])
+}
+
+public enum MarkdownBlockParser {
+    public static func parse(_ text: String) -> [MarkdownBlock] {
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        var blocks: [MarkdownBlock] = []
+        var proseLines: [String] = []
+        var i = 0
+
+        func flushProse() {
+            let joined = proseLines.joined(separator: "\n").trimmingCharacters(in: .newlines)
+            if !joined.isEmpty {
+                blocks.append(.prose(joined))
+            }
+            proseLines.removeAll(keepingCapacity: true)
+        }
+
+        while i < lines.count {
+            let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
+
+            // Fenced code block ```lang
+            if trimmed.hasPrefix("```") {
+                flushProse()
+                let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                var codeLines: [String] = []
+                i += 1
+                while i < lines.count {
+                    if lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                        i += 1
+                        break
+                    }
+                    codeLines.append(lines[i])
+                    i += 1
+                }
+                blocks.append(.code(language: lang, code: codeLines.joined(separator: "\n")))
+                continue
+            }
+
+            // Markdown table: header row + separator row containing --- and |
+            if trimmed.contains("|"), i + 1 < lines.count {
+                let sep = lines[i + 1].trimmingCharacters(in: .whitespaces)
+                if isTableSeparator(sep) {
+                    flushProse()
+                    let headers = splitTableRow(trimmed)
+                    var rows: [[String]] = []
+                    i += 2
+                    while i < lines.count {
+                        let rowLine = lines[i].trimmingCharacters(in: .whitespaces)
+                        if rowLine.isEmpty || !rowLine.contains("|") { break }
+                        rows.append(splitTableRow(rowLine))
+                        i += 1
+                    }
+                    blocks.append(.table(headers: headers, rows: rows))
+                    continue
+                }
+            }
+
+            proseLines.append(lines[i])
+            i += 1
+        }
+        flushProse()
+        return blocks
+    }
+
+    public static func extractArtifactNames(from text: String) -> [String] {
+        let pattern = #"([A-Za-z0-9._-]+\.(?:pdf|png|jpg|jpeg|webp|csv|md|txt|json|swift|py|mp3|m4a|wav|zip))"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return []
+        }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        var seen = Set<String>()
+        var found: [String] = []
+        for match in regex.matches(in: text, range: range) {
+            if let r = Range(match.range(at: 1), in: text) {
+                let name = String(text[r])
+                let lower = name.lowercased()
+                if !seen.contains(lower) {
+                    seen.insert(lower)
+                    found.append(name)
+                }
+            }
+        }
+        return found
+    }
+
+    private static func isTableSeparator(_ line: String) -> Bool {
+        guard line.contains("-") else { return false }
+        let stripped = line.replacingOccurrences(of: "|", with: "")
+            .replacingOccurrences(of: ":", with: "")
+            .replacingOccurrences(of: "-", with: "")
+            .replacingOccurrences(of: " ", with: "")
+        return stripped.isEmpty && line.contains("|")
+    }
+
+    private static func splitTableRow(_ line: String) -> [String] {
+        var s = line
+        if s.hasPrefix("|") { s.removeFirst() }
+        if s.hasSuffix("|") { s.removeLast() }
+        return s.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+}
+
 // MARK: - Network Helpers (VPN auto-detect, pure Foundation + Darwin)
 
 public enum CompanionNetworkHelpers {

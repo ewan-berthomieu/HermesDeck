@@ -1,12 +1,15 @@
 import AVFoundation
 import Foundation
+import HermesDeckCore
 import Speech
 
 @MainActor
 final class VoiceController: ObservableObject {
     @Published var isRecording = false
+    @Published var isSpeaking = false
     @Published var transcript = ""
     @Published var speakReplies = false
+    @Published var useMacNaturalTTS = true
     @Published var errorMessage: String?
 
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "fr-FR"))
@@ -14,6 +17,15 @@ final class VoiceController: ObservableObject {
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private let synthesizer = AVSpeechSynthesizer()
+    private var audioPlayer: AVAudioPlayer?
+    private var silenceTimer: Task<Void, Never>?
+    private var autoCommitCallback: ((String) -> Void)?
+    private var autoCommitSeconds: TimeInterval?
+    private var macClient: RemoteClient?
+
+    func configureMacTTS(client: RemoteClient?) {
+        self.macClient = client
+    }
 
     func toggleRecording(onResult: @escaping (String) -> Void) {
         if isRecording {
@@ -23,13 +35,16 @@ final class VoiceController: ObservableObject {
                 onResult(finalText)
             }
         } else {
-            startRecording()
+            startRecording(autoCommitAfterSilence: nil, onResult: onResult)
         }
     }
 
-    func startRecording() {
+    func startRecording(autoCommitAfterSilence: TimeInterval? = nil, onResult: ((String) -> Void)? = nil) {
         errorMessage = nil
         transcript = ""
+        autoCommitSeconds = autoCommitAfterSilence
+        autoCommitCallback = onResult
+        stopSpeaking()
 
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -48,7 +63,7 @@ final class VoiceController: ObservableObject {
     }
 
     private func beginAudioCapture() {
-        stopRecording()
+        stopRecording(clearAutoCommit: false)
         guard let recognizer, recognizer.isAvailable else {
             errorMessage = "Reconnaissance vocale fr-FR indisponible."
             return
@@ -88,12 +103,33 @@ final class VoiceController: ObservableObject {
         recognitionTask = Self.startRecognitionTask(recognizer: recognizer, request: req) { [weak self] text, finished in
             Task { @MainActor in
                 guard let self else { return }
-                if let text {
+                if let text, !text.isEmpty {
                     self.transcript = text
+                    self.armSilenceTimer()
                 }
                 if finished {
+                    let committed = self.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let cb = self.autoCommitCallback
                     self.stopRecording()
+                    if !committed.isEmpty, let cb, self.autoCommitSeconds != nil {
+                        cb(committed)
+                    }
                 }
+            }
+        }
+    }
+
+    private func armSilenceTimer() {
+        silenceTimer?.cancel()
+        guard let delay = autoCommitSeconds, delay > 0 else { return }
+        silenceTimer = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self, !Task.isCancelled, self.isRecording else { return }
+            let final = self.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cb = self.autoCommitCallback
+            self.stopRecording()
+            if !final.isEmpty {
+                cb?(final)
             }
         }
     }
@@ -128,7 +164,9 @@ final class VoiceController: ObservableObject {
         }
     }
 
-    func stopRecording() {
+    func stopRecording(clearAutoCommit: Bool = true) {
+        silenceTimer?.cancel()
+        silenceTimer = nil
         let wasRunning = audioEngine.isRunning || request != nil
         if audioEngine.isRunning {
             audioEngine.stop()
@@ -139,20 +177,76 @@ final class VoiceController: ObservableObject {
         request = nil
         recognitionTask = nil
         isRecording = false
+        if clearAutoCommit {
+            autoCommitCallback = nil
+            autoCommitSeconds = nil
+        }
         if wasRunning {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
     }
 
+    func stopSpeaking() {
+        audioPlayer?.stop()
+        audioPlayer = nil
+        if synthesizer.isSpeaking {
+            synthesizer.stopSpeaking(at: .immediate)
+        }
+        isSpeaking = false
+    }
+
     func speakIfEnabled(_ text: String) {
-        guard speakReplies, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        let audioSession = AVAudioSession.sharedInstance()
-        try? audioSession.setCategory(.playback, mode: .spokenAudio, options: .duckOthers)
-        try? audioSession.setActive(true)
-        let utterance = AVSpeechUtterance(string: String(text.prefix(1200)))
-        utterance.voice = AVSpeechSynthesisVoice(language: "fr-FR")
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
-        synthesizer.stopSpeaking(at: .immediate)
-        synthesizer.speak(utterance)
+        guard speakReplies else { return }
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        stopSpeaking()
+
+        if useMacNaturalTTS, let client = macClient {
+            isSpeaking = true
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                do {
+                    let data = try await client.synthesizeSpeech(text: String(clean.prefix(800)))
+                    let session = AVAudioSession.sharedInstance()
+                    try? session.setCategory(.playback, mode: .spokenAudio, options: .duckOthers)
+                    try? session.setActive(true)
+                    let player = try AVAudioPlayer(data: data)
+                    player.prepareToPlay()
+                    self.audioPlayer = player
+                    player.play()
+                    let duration = max(0.5, player.duration)
+                    try? await Task.sleep(for: .seconds(duration + 0.2))
+                    if self.audioPlayer === player {
+                        self.isSpeaking = false
+                        self.audioPlayer = nil
+                    }
+                    return
+                } catch {
+                    // Fallback seamlessly to local on-device voice
+                    self.speakOnDevice(String(clean.prefix(600)))
+                }
+            }
+            return
+        }
+
+        speakOnDevice(String(clean.prefix(600)))
+    }
+
+    private func speakOnDevice(_ text: String) {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .spokenAudio, options: .duckOthers)
+        try? session.setActive(true)
+        let utt = AVSpeechUtterance(string: text)
+        utt.voice = AVSpeechSynthesisVoice(language: "fr-FR")
+        utt.rate = 0.50
+        isSpeaking = true
+        synthesizer.speak(utt)
+        let approxSec = max(1.0, Double(text.count) / 14.0)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(approxSec))
+            if self?.synthesizer.isSpeaking == false {
+                self?.isSpeaking = false
+            }
+        }
     }
 }

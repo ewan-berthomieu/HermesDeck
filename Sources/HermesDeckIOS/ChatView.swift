@@ -2,6 +2,7 @@ import HermesDeckCore
 import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct ChatView: View {
     @ObservedObject var chatVM: ChatViewModel
@@ -11,10 +12,31 @@ struct ChatView: View {
     @State private var showSessions = false
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var showCamera = false
+    @State private var showLiveVoice = false
+    @State private var showLiveBrowser = false
+    @State private var showArtifacts = false
+    @State private var showMediaStudio = false
+    @State private var showFileImporter = false
+    @State private var previewArtifactURL: URL?
     @FocusState private var isComposerFocused: Bool
     @FocusState private var isSteerFocused: Bool
 
     private let efforts = ["low", "medium", "high", "xhigh"]
+
+    private var activePlanSteps: [AgentPlanStepDTO] {
+        guard let last = chatVM.messages.last, last.role == "assistant", !last.toolCalls.isEmpty else {
+            return []
+        }
+        return last.toolCalls.map { tc in
+            let status: String
+            switch tc.status {
+            case .running: status = "running"
+            case .completed: status = "done"
+            case .failed: status = "failed"
+            }
+            return AgentPlanStepDTO(id: tc.id, title: tc.name, status: status)
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -44,6 +66,10 @@ struct ChatView: View {
                         }
                         .padding(.horizontal, 12)
                         .padding(.top, 8)
+                    }
+
+                    if !activePlanSteps.isEmpty {
+                        AgentPlanStrip(steps: activePlanSteps)
                     }
 
                     messagesScroll
@@ -108,6 +134,26 @@ struct ChatView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     HStack(spacing: 8) {
                         profileMenu
+                        Menu {
+                            Button { showLiveVoice = true } label: {
+                                Label("Mode Voix Live", systemImage: "waveform.circle.fill")
+                            }
+                            Button { showLiveBrowser = true } label: {
+                                Label("Live Browser (isolé)", systemImage: "globe")
+                            }
+                            Button { showArtifacts = true } label: {
+                                Label("Artifacts & QuickLook", systemImage: "doc.richtext")
+                            }
+                            Button { showMediaStudio = true } label: {
+                                Label("Studio Média", systemImage: "wand.and.stars")
+                            }
+                            Divider()
+                            Button { showFileImporter = true } label: {
+                                Label("Importer un document", systemImage: "paperclip")
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                        }
                         Button {
                             Task { await chatVM.createNewSession() }
                         } label: {
@@ -118,6 +164,34 @@ struct ChatView: View {
             }
             .sheet(isPresented: $showSessions) {
                 sessionsSheet
+            }
+            .sheet(isPresented: $showLiveVoice) {
+                LiveVoiceSheet(voice: voice, chatVM: chatVM, connection: connection)
+            }
+            .sheet(isPresented: $showLiveBrowser) {
+                LiveBrowserSheet(connection: connection)
+            }
+            .sheet(isPresented: $showArtifacts) {
+                ArtifactsVaultSheet(connection: connection)
+            }
+            .sheet(isPresented: $showMediaStudio) {
+                MediaStudioSheet(connection: connection) { img in
+                    chatVM.attachedImage = img
+                }
+            }
+            .sheet(item: Binding(
+                get: { previewArtifactURL.map { IdentifiableURL(url: $0) } },
+                set: { if $0 == nil { previewArtifactURL = nil } }
+            )) { item in
+                QuickLookSheet(url: item.url)
+            }
+            .fileImporter(
+                isPresented: $showFileImporter,
+                allowedContentTypes: [.pdf, .plainText, .commaSeparatedText, .json, .image],
+                allowsMultipleSelection: false
+            ) { result in
+                guard case .success(let urls) = result, let url = urls.first else { return }
+                Task { await uploadDocument(url) }
             }
             .sheet(isPresented: $showCamera) {
                 ImageCameraPicker { image in
@@ -184,7 +258,8 @@ struct ChatView: View {
                                 message: msg,
                                 isStreaming: chatVM.isStreaming && msg.id == chatVM.messages.last?.id,
                                 onSaveToBrain: { content in chatVM.saveMessageToBrain(content) },
-                                onCopied: { chatVM.showToast("Réponse copiée") }
+                                onCopied: { msg in chatVM.showToast(msg) },
+                                onOpenArtifact: { name in Task { await openArtifactByName(name) } }
                             )
                             .id(msg.id)
                         }
@@ -350,6 +425,24 @@ struct ChatView: View {
                             .foregroundStyle(voice.isRecording ? IOSTheme.statusError : .secondary)
                     }
 
+                    Button {
+                        showLiveVoice = true
+                    } label: {
+                        Image(systemName: "waveform.circle")
+                            .font(.body)
+                            .foregroundStyle(IOSTheme.accent)
+                    }
+                    .accessibilityLabel("Mode Voix Live")
+
+                    Button {
+                        showFileImporter = true
+                    } label: {
+                        Image(systemName: "paperclip")
+                            .font(.body)
+                            .foregroundStyle(.secondary)
+                    }
+                    .accessibilityLabel("Joindre un document")
+
                     Spacer()
 
                     if isComposerFocused {
@@ -392,6 +485,34 @@ struct ChatView: View {
             .padding(.bottom, 8)
         }
         .background(.clear)
+    }
+
+    private func openArtifactByName(_ name: String) async {
+        guard let client = connection.client else { return }
+        do {
+            let data = try await client.downloadArtifactData(name: name)
+            let local = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+            try data.write(to: local, options: .atomic)
+            previewArtifactURL = local
+        } catch {
+            chatVM.showToast("Fichier non disponible dans Artifacts")
+        }
+    }
+
+    private func uploadDocument(_ url: URL) async {
+        guard let client = connection.client else { return }
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            let uploaded = try await client.uploadArtifact(filename: url.lastPathComponent, data: data)
+            chatVM.draftText = (chatVM.draftText.isEmpty ? "" : chatVM.draftText + "\n") + "Analyse le fichier \(uploaded.name)"
+            chatVM.showToast("Artifact importé : \(uploaded.name)")
+            IOSHaptics.success()
+        } catch {
+            chatVM.errorMessage = error.localizedDescription
+            IOSHaptics.error()
+        }
     }
 
     private func errorBanner(_ text: String, onDismiss: @escaping () -> Void) -> some View {
@@ -485,7 +606,8 @@ struct MessageBubbleView: View {
     let message: HermesMessageDTO
     let isStreaming: Bool
     var onSaveToBrain: ((String) -> Void)? = nil
-    var onCopied: (() -> Void)? = nil
+    var onCopied: ((String) -> Void)? = nil
+    var onOpenArtifact: ((String) -> Void)? = nil
     @State private var showThinking = false
 
     private var isUser: Bool { message.role == "user" }
@@ -544,26 +666,28 @@ struct MessageBubbleView: View {
                         .padding(12)
                         .iosGlassCard(cornerRadius: 16)
                     } else if !message.content.isEmpty {
-                        Text(markdownAttributed(message.content))
-                            .font(.body)
-                            .textSelection(.enabled)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .iosGlassCard(cornerRadius: 18)
-                            .contextMenu {
-                                Button {
-                                    UIPasteboard.general.string = message.content
-                                    IOSHaptics.light()
-                                    onCopied?()
-                                } label: {
-                                    Label("Copier la réponse", systemImage: "doc.on.doc")
-                                }
-                                Button {
-                                    onSaveToBrain?(message.content)
-                                } label: {
-                                    Label("Sauver dans le Cerveau", systemImage: "brain.head.profile")
-                                }
+                        MarkdownMessageView(
+                            text: message.content,
+                            onCopy: { msg in onCopied?(msg) },
+                            onOpenArtifact: onOpenArtifact
+                        )
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .iosGlassCard(cornerRadius: 18)
+                        .contextMenu {
+                            Button {
+                                UIPasteboard.general.string = message.content
+                                IOSHaptics.light()
+                                onCopied?("Réponse copiée")
+                            } label: {
+                                Label("Copier la réponse", systemImage: "doc.on.doc")
                             }
+                            Button {
+                                onSaveToBrain?(message.content)
+                            } label: {
+                                Label("Sauver dans le Cerveau", systemImage: "brain.head.profile")
+                            }
+                        }
                     }
                 }
             }

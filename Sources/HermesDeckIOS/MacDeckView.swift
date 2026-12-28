@@ -14,6 +14,11 @@ struct MacDeckView: View {
     @State private var gpuSlider: Double = 100
     @State private var isDraggingSlider = false
     @State private var showPhoneNodeSheet = false
+    @State private var showSentinelSheet = false
+    @State private var showLiveBrowserSheet = false
+    @State private var showCoachingSheet = false
+    @State private var showArtifactsSheet = false
+    @State private var showMediaSheet = false
     @State private var actionFeedback: String?
     @State private var errorMsg: String?
 
@@ -35,6 +40,7 @@ struct MacDeckView: View {
 
                         inferenceCard
                         powerCard
+                        museLocalHubCard
                         phoneNodeCard
                         controlsCard
 
@@ -78,7 +84,81 @@ struct MacDeckView: View {
             .sheet(isPresented: $showPhoneNodeSheet) {
                 PhoneNodeSheet(phoneNode: phoneNode, connection: connection)
             }
+            .sheet(isPresented: $showSentinelSheet) {
+                SentinelSheet(connection: connection)
+            }
+            .sheet(isPresented: $showLiveBrowserSheet) {
+                LiveBrowserSheet(connection: connection)
+            }
+            .sheet(isPresented: $showCoachingSheet) {
+                CoachingHubSheet(connection: connection) { prompt in
+                    actionFeedback = "Bilan prêt — ouvre l'onglet Agent"
+                    UIPasteboard.general.string = prompt
+                }
+            }
+            .sheet(isPresented: $showArtifactsSheet) {
+                ArtifactsVaultSheet(connection: connection)
+            }
+            .sheet(isPresented: $showMediaSheet) {
+                MediaStudioSheet(connection: connection)
+            }
         }
+    }
+
+    private var museLocalHubCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Suite Muse Locale", systemImage: "sparkles.rectangle.stack.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(IOSTheme.accent)
+                Spacer()
+                Text("100 % local")
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .iosGlassPill(tint: IOSTheme.statusOK)
+            }
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                hubTile("Sentinel", sub: "Règles & Audit", icon: "shield.checkered", color: IOSTheme.accent) {
+                    showSentinelSheet = true
+                }
+                hubTile("Live Browser", sub: "Chromium isolé", icon: "globe", color: IOSTheme.secondaryAccent) {
+                    showLiveBrowserSheet = true
+                }
+                hubTile("Coaching", sub: "Santé · Budget", icon: "heart.text.square", color: IOSTheme.statusOK) {
+                    showCoachingSheet = true
+                }
+                hubTile("Artifacts", sub: "QuickLook & PDF", icon: "doc.richtext", color: IOSTheme.powerColor) {
+                    showArtifactsSheet = true
+                }
+            }
+            hubTile("Studio Média", sub: "Génération d'images locale sur M5 Pro", icon: "wand.and.stars", color: IOSTheme.gpuColor) {
+                showMediaSheet = true
+            }
+        }
+        .padding(14)
+        .iosGlassCard()
+    }
+
+    private func hubTile(_ title: String, sub: String, icon: String, color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(color)
+                    .frame(width: 28, height: 28)
+                    .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).font(.caption.weight(.semibold)).foregroundStyle(.primary)
+                    Text(sub).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(8)
+            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 
     private var phoneNodeCard: some View {

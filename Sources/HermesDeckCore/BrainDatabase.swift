@@ -130,9 +130,71 @@ public final class BrainDatabase: @unchecked Sendable {
             CREATE INDEX IF NOT EXISTS idx_agent_notifications_status_created
             ON agent_notifications(status, created_at DESC);
             """,
+            """
+            CREATE TABLE IF NOT EXISTS sentinel_rules (
+                tool_pattern TEXT PRIMARY KEY,
+                access_level TEXT NOT NULL DEFAULT 'read',
+                policy TEXT NOT NULL DEFAULT 'auto',
+                note TEXT NOT NULL DEFAULT '',
+                updated_at REAL NOT NULL
+            );
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS sentinel_audit (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tool TEXT NOT NULL,
+                access_level TEXT NOT NULL DEFAULT 'read',
+                decision TEXT NOT NULL DEFAULT 'allowed',
+                summary TEXT NOT NULL DEFAULT '',
+                secret_name TEXT DEFAULT NULL,
+                source TEXT NOT NULL DEFAULT 'companion',
+                created_at REAL NOT NULL
+            );
+            """,
         ]
         for sql in statements {
             sqlite3_exec(conn, sql, nil, nil, nil)
+        }
+        seedDefaultSentinelRulesUnlocked(on: conn)
+    }
+
+    private func seedDefaultSentinelRulesUnlocked(on conn: OpaquePointer) {
+        var count: Int64 = 0
+        var cStmt: OpaquePointer?
+        if sqlite3_prepare_v2(conn, "SELECT COUNT(*) FROM sentinel_rules;", -1, &cStmt, nil) == SQLITE_OK, let s = cStmt {
+            if sqlite3_step(s) == SQLITE_ROW {
+                count = sqlite3_column_int64(s, 0)
+            }
+            sqlite3_finalize(s)
+        }
+        guard count == 0 else { return }
+
+        let defaults: [(String, String, String, String)] = [
+            ("iphone_*_list", "read", "auto", "Lecture locale calendrier/rappels"),
+            ("iphone_location*", "read", "auto", "Position GPS actuelle"),
+            ("iphone_contacts*", "read", "auto", "Recherche contacts"),
+            ("iphone_clipboard_read", "read", "auto", "Lecture presse-papiers"),
+            ("iphone_reminders_create", "write", "auto", "Création rappel iPhone"),
+            ("iphone_calendar_create", "write", "ask", "Création événement calendrier"),
+            ("iphone_shortcut_run", "external", "ask", "Exécution raccourci Apple"),
+            ("send_message", "external", "ask", "Envoi de message externe"),
+            ("mail_send", "external", "ask", "Envoi d'e-mail"),
+            ("infra_reboot*", "external", "deny", "Redémarrage critique bloqué"),
+            ("payment_*", "external", "deny", "Paiements automatiques bloqués"),
+        ]
+        let now = Date().timeIntervalSince1970
+        let sql = "INSERT OR IGNORE INTO sentinel_rules (tool_pattern, access_level, policy, note, updated_at) VALUES (?, ?, ?, ?, ?);"
+        for (pattern, level, policy, note) in defaults {
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(conn, sql, -1, &stmt, nil) == SQLITE_OK, let s = stmt {
+                sqlite3_bind_text(s, 1, pattern, -1, sqliteTransient)
+                sqlite3_bind_text(s, 2, level, -1, sqliteTransient)
+                sqlite3_bind_text(s, 3, policy, -1, sqliteTransient)
+                sqlite3_bind_text(s, 4, note, -1, sqliteTransient)
+                sqlite3_bind_double(s, 5, now)
+                sqlite3_step(s)
+                sqlite3_finalize(s)
+            }
         }
     }
 
@@ -804,5 +866,295 @@ public final class BrainDatabase: @unchecked Sendable {
         guard sqlite3_prepare_v2(conn, sql, -1, &stmt, nil) == SQLITE_OK, let s = stmt else { return 0 }
         guard sqlite3_step(s) == SQLITE_ROW else { return 0 }
         return Int(sqlite3_column_int64(s, 0))
+    }
+
+    // MARK: - Transparent Memory Edit / Forget Topic / Export
+
+    @discardableResult
+    public func updateMemory(
+        id: Int,
+        kind: String? = nil,
+        subject: String? = nil,
+        content: String? = nil,
+        tags: String? = nil,
+        importance: Int? = nil
+    ) -> Bool {
+        let now = Date().timeIntervalSince1970
+        lock.lock()
+        defer { lock.unlock() }
+        guard let conn = openConnection() else { return false }
+        defer { sqlite3_close(conn) }
+
+        var curKind = "fact"
+        var curSubject = ""
+        var curContent = ""
+        var curTags = ""
+        var curImp = 5
+        do {
+            var qStmt: OpaquePointer?
+            defer { sqlite3_finalize(qStmt) }
+            let qSQL = "SELECT kind, subject, content, tags, importance FROM memories WHERE id = ? AND superseded_by IS NULL LIMIT 1;"
+            guard sqlite3_prepare_v2(conn, qSQL, -1, &qStmt, nil) == SQLITE_OK, let s = qStmt else { return false }
+            sqlite3_bind_int64(s, 1, Int64(id))
+            guard sqlite3_step(s) == SQLITE_ROW else { return false }
+            curKind = columnString(s, index: 0)
+            curSubject = columnString(s, index: 1)
+            curContent = columnString(s, index: 2)
+            curTags = columnString(s, index: 3)
+            curImp = Int(sqlite3_column_int64(s, 4))
+        }
+
+        let newKind = (kind?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? curKind
+        let newSubject = subject?.trimmingCharacters(in: .whitespacesAndNewlines) ?? curSubject
+        let newContent = (content?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? curContent
+        let newTags = tags?.trimmingCharacters(in: .whitespacesAndNewlines) ?? curTags
+        let newImp = max(1, min(10, importance ?? curImp))
+
+        let sql = "UPDATE memories SET kind = ?, subject = ?, content = ?, tags = ?, importance = ?, updated_at = ? WHERE id = ?;"
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(conn, sql, -1, &stmt, nil) == SQLITE_OK, let s = stmt else { return false }
+        sqlite3_bind_text(s, 1, newKind, -1, sqliteTransient)
+        sqlite3_bind_text(s, 2, newSubject, -1, sqliteTransient)
+        sqlite3_bind_text(s, 3, newContent, -1, sqliteTransient)
+        sqlite3_bind_text(s, 4, newTags, -1, sqliteTransient)
+        sqlite3_bind_int64(s, 5, Int64(newImp))
+        sqlite3_bind_double(s, 6, now)
+        sqlite3_bind_int64(s, 7, Int64(id))
+        guard sqlite3_step(s) == SQLITE_DONE else { return false }
+        return sqlite3_changes(conn) > 0
+    }
+
+    @discardableResult
+    public func forgetTopic(query rawQuery: String) -> Int {
+        let q = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return 0 }
+        let now = Date().timeIntervalSince1970
+        let pattern = "%\(q)%"
+
+        lock.lock()
+        defer { lock.unlock() }
+        guard let conn = openConnection() else { return 0 }
+        defer { sqlite3_close(conn) }
+
+        let sql = """
+        UPDATE memories SET superseded_by = -1, updated_at = ?
+        WHERE superseded_by IS NULL
+          AND (lower(subject) LIKE lower(?) OR lower(content) LIKE lower(?) OR lower(tags) LIKE lower(?));
+        """
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(conn, sql, -1, &stmt, nil) == SQLITE_OK, let s = stmt else { return 0 }
+        sqlite3_bind_double(s, 1, now)
+        sqlite3_bind_text(s, 2, pattern, -1, sqliteTransient)
+        sqlite3_bind_text(s, 3, pattern, -1, sqliteTransient)
+        sqlite3_bind_text(s, 4, pattern, -1, sqliteTransient)
+        guard sqlite3_step(s) == SQLITE_DONE else { return 0 }
+        return Int(sqlite3_changes(conn))
+    }
+
+    public func exportActiveMemoriesMarkdown() -> String {
+        let all = listMemories(kind: nil, limit: 2000)
+        var out: [String] = [
+            "# Export Cerveau HermesDeck",
+            "",
+            "Souvenirs actifs : \(all.count)",
+            "",
+        ]
+        let grouped = Dictionary(grouping: all) { $0.kind }
+        for kind in grouped.keys.sorted() {
+            out.append("## \(kind)")
+            out.append("")
+            for m in grouped[kind] ?? [] {
+                let subj = m.subject.isEmpty ? "#\(m.id)" : "\(m.subject) (#\(m.id))"
+                out.append("- **\(subj)** (imp. \(m.importance)/10) : \(m.content)")
+                if !m.tags.isEmpty {
+                    out.append("  - _Tags : \(m.tags)_")
+                }
+            }
+            out.append("")
+        }
+        return out.joined(separator: "\n")
+    }
+
+    // MARK: - Sentinel Rules & Audit Log
+
+    public func listSentinelRules() -> [SentinelRuleDTO] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let conn = openConnection() else { return [] }
+        defer { sqlite3_close(conn) }
+
+        let sql = "SELECT tool_pattern, access_level, policy, note, updated_at FROM sentinel_rules ORDER BY access_level ASC, tool_pattern ASC;"
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(conn, sql, -1, &stmt, nil) == SQLITE_OK, let s = stmt else { return [] }
+        var rows: [SentinelRuleDTO] = []
+        while sqlite3_step(s) == SQLITE_ROW {
+            rows.append(SentinelRuleDTO(
+                toolPattern: columnString(s, index: 0),
+                accessLevel: columnString(s, index: 1),
+                policy: columnString(s, index: 2),
+                note: columnString(s, index: 3),
+                updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(s, 4))
+            ))
+        }
+        return rows
+    }
+
+    public func upsertSentinelRule(toolPattern: String, accessLevel: String, policy: String, note: String = "") -> SentinelRuleDTO? {
+        let pat = toolPattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pat.isEmpty else { return nil }
+        let validLevels: Set<String> = ["read", "write", "external"]
+        let validPolicies: Set<String> = ["auto", "ask", "deny"]
+        let lvl = validLevels.contains(accessLevel) ? accessLevel : "read"
+        let pol = validPolicies.contains(policy) ? policy : "ask"
+        let cleanNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let now = Date().timeIntervalSince1970
+
+        lock.lock()
+        defer { lock.unlock() }
+        guard let conn = openConnection() else { return nil }
+        defer { sqlite3_close(conn) }
+
+        let sql = """
+        INSERT INTO sentinel_rules (tool_pattern, access_level, policy, note, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(tool_pattern) DO UPDATE SET
+            access_level = excluded.access_level,
+            policy = excluded.policy,
+            note = excluded.note,
+            updated_at = excluded.updated_at;
+        """
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(conn, sql, -1, &stmt, nil) == SQLITE_OK, let s = stmt else { return nil }
+        sqlite3_bind_text(s, 1, pat, -1, sqliteTransient)
+        sqlite3_bind_text(s, 2, lvl, -1, sqliteTransient)
+        sqlite3_bind_text(s, 3, pol, -1, sqliteTransient)
+        sqlite3_bind_text(s, 4, cleanNote, -1, sqliteTransient)
+        sqlite3_bind_double(s, 5, now)
+        guard sqlite3_step(s) == SQLITE_DONE else { return nil }
+        return SentinelRuleDTO(toolPattern: pat, accessLevel: lvl, policy: pol, note: cleanNote, updatedAt: Date(timeIntervalSince1970: now))
+    }
+
+    @discardableResult
+    public func deleteSentinelRule(pattern: String) -> Bool {
+        let pat = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pat.isEmpty else { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let conn = openConnection() else { return false }
+        defer { sqlite3_close(conn) }
+
+        let sql = "DELETE FROM sentinel_rules WHERE tool_pattern = ?;"
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(conn, sql, -1, &stmt, nil) == SQLITE_OK, let s = stmt else { return false }
+        sqlite3_bind_text(s, 1, pat, -1, sqliteTransient)
+        guard sqlite3_step(s) == SQLITE_DONE else { return false }
+        return sqlite3_changes(conn) > 0
+    }
+
+    public func evaluateSentinel(tool: String) -> (accessLevel: String, policy: String) {
+        let rules = listSentinelRules()
+        var best: (specificity: Int, level: String, policy: String)?
+        let lowerTool = tool.lowercased()
+        for r in rules {
+            if Self.matchesGlob(lowerTool, pattern: r.toolPattern.lowercased()) {
+                let spec = r.toolPattern.replacingOccurrences(of: "*", with: "").count
+                if best == nil || spec > best!.specificity {
+                    best = (spec, r.accessLevel, r.policy)
+                }
+            }
+        }
+        if let best { return (best.level, best.policy) }
+        return ("read", "auto")
+    }
+
+    private static func matchesGlob(_ text: String, pattern: String) -> Bool {
+        let regexPat = "^" + NSRegularExpression.escapedPattern(for: pattern)
+            .replacingOccurrences(of: "\\*", with: ".*") + "$"
+        guard let rx = try? NSRegularExpression(pattern: regexPat) else { return false }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return rx.firstMatch(in: text, range: range) != nil
+    }
+
+    public func recordSentinelAudit(
+        tool: String,
+        accessLevel: String,
+        decision: String,
+        summary: String,
+        secretName: String? = nil,
+        source: String = "companion"
+    ) -> SentinelAuditEntryDTO? {
+        let now = Date().timeIntervalSince1970
+        let cleanTool = String(tool.prefix(120))
+        let cleanSummary = String(summary.prefix(300))
+
+        lock.lock()
+        defer { lock.unlock() }
+        guard let conn = openConnection() else { return nil }
+        defer { sqlite3_close(conn) }
+
+        let sql = """
+        INSERT INTO sentinel_audit (tool, access_level, decision, summary, secret_name, source, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?);
+        """
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(conn, sql, -1, &stmt, nil) == SQLITE_OK, let s = stmt else { return nil }
+        sqlite3_bind_text(s, 1, cleanTool, -1, sqliteTransient)
+        sqlite3_bind_text(s, 2, accessLevel, -1, sqliteTransient)
+        sqlite3_bind_text(s, 3, decision, -1, sqliteTransient)
+        sqlite3_bind_text(s, 4, cleanSummary, -1, sqliteTransient)
+        if let sn = secretName, !sn.isEmpty {
+            sqlite3_bind_text(s, 5, sn, -1, sqliteTransient)
+        } else {
+            sqlite3_bind_null(s, 5)
+        }
+        sqlite3_bind_text(s, 6, source, -1, sqliteTransient)
+        sqlite3_bind_double(s, 7, now)
+        guard sqlite3_step(s) == SQLITE_DONE else { return nil }
+        let newId = Int(sqlite3_last_insert_rowid(conn))
+        return SentinelAuditEntryDTO(
+            id: newId,
+            tool: cleanTool,
+            accessLevel: accessLevel,
+            decision: decision,
+            summary: cleanSummary,
+            secretName: (secretName?.isEmpty == false) ? secretName : nil,
+            source: source,
+            createdAt: Date(timeIntervalSince1970: now)
+        )
+    }
+
+    public func listSentinelAudit(limit: Int = 80) -> [SentinelAuditEntryDTO] {
+        let clamped = max(1, min(limit, 250))
+        lock.lock()
+        defer { lock.unlock() }
+        guard let conn = openConnection() else { return [] }
+        defer { sqlite3_close(conn) }
+
+        let sql = "SELECT id, tool, access_level, decision, summary, secret_name, source, created_at FROM sentinel_audit ORDER BY id DESC LIMIT ?;"
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(conn, sql, -1, &stmt, nil) == SQLITE_OK, let s = stmt else { return [] }
+        sqlite3_bind_int64(s, 1, Int64(clamped))
+        var rows: [SentinelAuditEntryDTO] = []
+        while sqlite3_step(s) == SQLITE_ROW {
+            let secretRaw = sqlite3_column_type(s, 5) == SQLITE_NULL ? nil : columnString(s, index: 5)
+            rows.append(SentinelAuditEntryDTO(
+                id: Int(sqlite3_column_int64(s, 0)),
+                tool: columnString(s, index: 1),
+                accessLevel: columnString(s, index: 2),
+                decision: columnString(s, index: 3),
+                summary: columnString(s, index: 4),
+                secretName: (secretRaw?.isEmpty == false) ? secretRaw : nil,
+                source: columnString(s, index: 6),
+                createdAt: Date(timeIntervalSince1970: sqlite3_column_double(s, 7))
+            ))
+        }
+        return rows
     }
 }

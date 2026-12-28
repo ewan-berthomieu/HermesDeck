@@ -12,6 +12,10 @@ struct BrainCronsView: View {
     @State private var query = ""
     @State private var selectedKind = "all"
     @State private var showAddSheet = false
+    @State private var showCreateRoutine = false
+    @State private var showForgetTopicAlert = false
+    @State private var forgetTopicQuery = ""
+    @State private var exportedMarkdown: String = ""
     @State private var selectedMemory: BrainMemoryDTO?
     @State private var ingesting = false
     @State private var toast: String?
@@ -71,10 +75,75 @@ struct BrainCronsView: View {
                         .accessibilityLabel("Ingérer conversations")
                     }
                     ToolbarItem(placement: .topBarTrailing) {
+                        HStack(spacing: 8) {
+                            Menu {
+                                Button {
+                                    forgetTopicQuery = ""
+                                    showForgetTopicAlert = true
+                                } label: {
+                                    Label("Oublier un sujet…", systemImage: "eraser.fill")
+                                }
+                                Button {
+                                    Task { await prepareExportMarkdown() }
+                                } label: {
+                                    Label("Exporter Markdown", systemImage: "square.and.arrow.up")
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                            }
+                            Button {
+                                showAddSheet = true
+                            } label: {
+                                Image(systemName: "plus")
+                            }
+                        }
+                    }
+                } else {
+                    ToolbarItem(placement: .topBarTrailing) {
                         Button {
-                            showAddSheet = true
+                            showCreateRoutine = true
                         } label: {
                             Image(systemName: "plus")
+                        }
+                        .accessibilityLabel("Nouvelle routine")
+                    }
+                }
+            }
+            .alert("Oublier un sujet", isPresented: $showForgetTopicAlert) {
+                TextField("Mot-clé (ex: ancien budget, test)", text: $forgetTopicQuery)
+                Button("Oublier", role: .destructive) {
+                    let q = forgetTopicQuery
+                    Task { await forgetTopic(q) }
+                }
+                Button("Annuler", role: .cancel) {}
+            } message: {
+                Text("Archive tous les souvenirs actifs contenant ce mot-clé (non destructif).")
+            }
+            .sheet(isPresented: $showCreateRoutine) {
+                CreateRoutineSheet { req in
+                    Task { await createRoutine(req) }
+                }
+            }
+            .sheet(isPresented: Binding(
+                get: { !exportedMarkdown.isEmpty },
+                set: { if !$0 { exportedMarkdown = "" } }
+            )) {
+                NavigationStack {
+                    ScrollView {
+                        Text(exportedMarkdown)
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                            .padding(16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .navigationTitle("Export Cerveau")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Fermer") { exportedMarkdown = "" }
+                        }
+                        ToolbarItem(placement: .primaryAction) {
+                            ShareLink(item: exportedMarkdown)
                         }
                     }
                 }
@@ -87,6 +156,8 @@ struct BrainCronsView: View {
             .sheet(item: $selectedMemory) { mem in
                 MemoryDetailSheet(memory: mem) {
                     Task { await archiveMemory(mem.id) }
+                } onUpdate: { req in
+                    Task { await updateMemory(mem.id, req: req) }
                 } onCopied: {
                     showToast("Souvenir copié")
                 }
@@ -276,6 +347,13 @@ struct BrainCronsView: View {
                     .accessibilityLabel("Exécuter maintenant")
                 }
                 .padding(.vertical, 4)
+                .swipeActions {
+                    Button(role: .destructive) {
+                        Task { await deleteRoutine(cron.id) }
+                    } label: {
+                        Label("Supprimer", systemImage: "trash")
+                    }
+                }
             }
         }
         .listStyle(.insetGrouped)
@@ -349,6 +427,68 @@ struct BrainCronsView: View {
         }
     }
 
+    private func updateMemory(_ id: Int, req: BrainMemoryUpdateRequest) async {
+        guard let client = connection.client else { return }
+        do {
+            let res = try await client.updateBrainMemory(id: id, request: req)
+            showToast(res.message)
+            IOSHaptics.success()
+            await reloadAll()
+        } catch {
+            errorMsg = error.localizedDescription
+            IOSHaptics.error()
+        }
+    }
+
+    private func forgetTopic(_ q: String) async {
+        let trimmed = q.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let client = connection.client else { return }
+        do {
+            let res = try await client.forgetBrainTopic(trimmed)
+            showToast(res.message)
+            IOSHaptics.success()
+            await reloadAll()
+        } catch {
+            errorMsg = error.localizedDescription
+            IOSHaptics.error()
+        }
+    }
+
+    private func prepareExportMarkdown() async {
+        guard let client = connection.client else { return }
+        do {
+            exportedMarkdown = try await client.exportBrainMarkdown()
+        } catch {
+            errorMsg = error.localizedDescription
+        }
+    }
+
+    private func createRoutine(_ req: RoutineCreateRequest) async {
+        guard let client = connection.client else { return }
+        do {
+            let res = try await client.createCronRoutine(req)
+            showToast(res.message)
+            IOSHaptics.success()
+            try? await Task.sleep(for: .milliseconds(300))
+            await loadCrons()
+        } catch {
+            errorMsg = error.localizedDescription
+            IOSHaptics.error()
+        }
+    }
+
+    private func deleteRoutine(_ id: String) async {
+        guard let client = connection.client else { return }
+        do {
+            let res = try await client.deleteCronRoutine(id: id)
+            crons.removeAll { $0.id == id }
+            showToast(res.message)
+            IOSHaptics.light()
+        } catch {
+            errorMsg = error.localizedDescription
+        }
+    }
+
     private func triggerIngest() async {
         guard let client = connection.client else { return }
         ingesting = true
@@ -403,71 +543,107 @@ struct BrainCronsView: View {
 private struct MemoryDetailSheet: View {
     let memory: BrainMemoryDTO
     var onArchive: () -> Void
+    var onUpdate: (BrainMemoryUpdateRequest) -> Void
     var onCopied: () -> Void
     @Environment(\.dismiss) private var dismiss
+
+    @State private var isEditing = false
+    @State private var editSubject = ""
+    @State private var editContent = ""
+    @State private var editTags = ""
+    @State private var editImportance = 5
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    HStack(spacing: 8) {
-                        Text(memory.kind)
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .iosGlassPill(tint: IOSTheme.accent)
-                        Text("Importance \(memory.importance)/10")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                    }
-                    if !memory.subject.isEmpty {
-                        Text(memory.subject)
-                            .font(.title3.weight(.bold))
+                    if isEditing {
+                        VStack(alignment: .leading, spacing: 10) {
+                            TextField("Sujet", text: $editSubject)
+                                .textFieldStyle(.roundedBorder)
+                            TextField("Contenu", text: $editContent, axis: .vertical)
+                                .lineLimit(4...10)
+                                .textFieldStyle(.roundedBorder)
+                            TextField("Tags", text: $editTags)
+                                .textFieldStyle(.roundedBorder)
+                            Stepper("Importance : \(editImportance)/10", value: $editImportance, in: 1...10)
+                            Button {
+                                onUpdate(BrainMemoryUpdateRequest(
+                                    subject: editSubject,
+                                    content: editContent,
+                                    tags: editTags,
+                                    importance: editImportance
+                                ))
+                                isEditing = false
+                                dismiss()
+                            } label: {
+                                Label("Enregistrer les modifications", systemImage: "checkmark.circle.fill")
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(IOSTheme.accent)
+                        }
+                    } else {
+                        HStack(spacing: 8) {
+                            Text(memory.kind)
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .iosGlassPill(tint: IOSTheme.accent)
+                            Text("Importance \(memory.importance)/10")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                        }
+                        if !memory.subject.isEmpty {
+                            Text(memory.subject)
+                                .font(.title3.weight(.bold))
+                                .textSelection(.enabled)
+                        }
+                        Text(memory.content)
+                            .font(.body)
                             .textSelection(.enabled)
-                    }
-                    Text(memory.content)
-                        .font(.body)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
-                        .iosGlassCard(cornerRadius: 16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(14)
+                            .iosGlassCard(cornerRadius: 16)
 
-                    VStack(alignment: .leading, spacing: 6) {
-                        if !memory.tags.isEmpty {
-                            Label(memory.tags, systemImage: "tag")
+                        VStack(alignment: .leading, spacing: 6) {
+                            if !memory.tags.isEmpty {
+                                Label(memory.tags, systemImage: "tag")
+                            }
+                            if !memory.source.isEmpty {
+                                Label("Source : \(memory.source)", systemImage: "link")
+                            }
+                            if !memory.createdAt.isEmpty {
+                                Label(memory.createdAt, systemImage: "clock")
+                            }
                         }
-                        if !memory.source.isEmpty {
-                            Label("Source : \(memory.source)", systemImage: "link")
-                        }
-                        if !memory.createdAt.isEmpty {
-                            Label(memory.createdAt, systemImage: "clock")
-                        }
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
 
-                    HStack(spacing: 10) {
-                        Button {
-                            UIPasteboard.general.string = memory.content
-                            IOSHaptics.light()
-                            onCopied()
-                        } label: {
-                            Label("Copier", systemImage: "doc.on.doc")
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                        }
-                        .iosGlassCard(cornerRadius: 14, tint: IOSTheme.accent)
+                        HStack(spacing: 10) {
+                            Button {
+                                UIPasteboard.general.string = memory.content
+                                IOSHaptics.light()
+                                onCopied()
+                            } label: {
+                                Label("Copier", systemImage: "doc.on.doc")
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                            }
+                            .iosGlassCard(cornerRadius: 14, tint: IOSTheme.accent)
 
-                        Button(role: .destructive) {
-                            onArchive()
-                            dismiss()
-                        } label: {
-                            Label("Archiver", systemImage: "archivebox")
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
+                            Button(role: .destructive) {
+                                onArchive()
+                                dismiss()
+                            } label: {
+                                Label("Archiver", systemImage: "archivebox")
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                            }
+                            .iosGlassCard(cornerRadius: 14, tint: IOSTheme.statusError)
                         }
-                        .iosGlassCard(cornerRadius: 14, tint: IOSTheme.statusError)
                     }
                 }
                 .padding(18)
@@ -475,6 +651,17 @@ private struct MemoryDetailSheet: View {
             .navigationTitle("Souvenir #\(memory.id)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(isEditing ? "Annuler" : "Éditer") {
+                        if !isEditing {
+                            editSubject = memory.subject
+                            editContent = memory.content
+                            editTags = memory.tags
+                            editImportance = memory.importance
+                        }
+                        isEditing.toggle()
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Fermer") { dismiss() }
                 }

@@ -428,6 +428,137 @@ public actor RemoteClient {
         return try decoder.decode(RemoteActionResponse.self, from: data)
     }
 
+    // MARK: Meta Muse Local Suite (v3.0 Mac / v2.0 iOS)
+
+    public func fetchSentinelRules() async throws -> [SentinelRuleDTO] {
+        let req = try makeRequest(path: "/api/sentinel/rules")
+        let data = try await performRaw(req)
+        return try decoder.decode([SentinelRuleDTO].self, from: data)
+    }
+
+    public func upsertSentinelRule(_ rule: SentinelRuleUpsertRequest) async throws -> SentinelRuleDTO {
+        let body = try encoder.encode(rule)
+        let req = try makeRequest(path: "/api/sentinel/rules", method: "POST", body: body)
+        let data = try await performRaw(req)
+        return try decoder.decode(SentinelRuleDTO.self, from: data)
+    }
+
+    public func deleteSentinelRule(pattern: String) async throws -> RemoteActionResponse {
+        let encoded = pattern.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? pattern
+        let req = try makeRequest(path: "/api/sentinel/rules/\(encoded)", method: "DELETE")
+        let data = try await performRaw(req)
+        return try decoder.decode(RemoteActionResponse.self, from: data)
+    }
+
+    public func fetchSentinelAudit(limit: Int = 80) async throws -> [SentinelAuditEntryDTO] {
+        let req = try makeRequest(path: "/api/sentinel/audit?limit=\(limit)")
+        let data = try await performRaw(req)
+        return try decoder.decode([SentinelAuditEntryDTO].self, from: data)
+    }
+
+    public func updateBrainMemory(id: Int, request: BrainMemoryUpdateRequest) async throws -> RemoteActionResponse {
+        let body = try encoder.encode(request)
+        let req = try makeRequest(path: "/api/brain/memories/\(id)", method: "PATCH", body: body)
+        let data = try await performRaw(req)
+        return try decoder.decode(RemoteActionResponse.self, from: data)
+    }
+
+    public func forgetBrainTopic(_ query: String) async throws -> BrainForgetTopicResponse {
+        let body = try encoder.encode(BrainForgetTopicRequest(query: query))
+        let req = try makeRequest(path: "/api/brain/forget-topic", method: "POST", body: body)
+        let data = try await performRaw(req)
+        return try decoder.decode(BrainForgetTopicResponse.self, from: data)
+    }
+
+    public func exportBrainMarkdown() async throws -> String {
+        let req = try makeRequest(path: "/api/brain/export")
+        let data = try await performRaw(req)
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    public func fetchArtifacts() async throws -> [ArtifactDTO] {
+        let req = try makeRequest(path: "/api/artifacts")
+        let data = try await performRaw(req)
+        return try decoder.decode([ArtifactDTO].self, from: data)
+    }
+
+    public func uploadArtifact(filename: String, data: Data) async throws -> ArtifactDTO {
+        let body = try encoder.encode(ArtifactUploadRequest(filename: filename, base64Data: data.base64EncodedString()))
+        let req = try makeRequest(path: "/api/artifacts/upload", method: "POST", body: body)
+        let respData = try await performRaw(req)
+        return try decoder.decode(ArtifactDTO.self, from: respData)
+    }
+
+    public func downloadArtifactData(name: String) async throws -> Data {
+        let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
+        let req = try makeRequest(path: "/api/artifacts/file/\(encoded)")
+        return try await performRaw(req)
+    }
+
+    public func createCronRoutine(_ request: RoutineCreateRequest) async throws -> RemoteActionResponse {
+        let body = try encoder.encode(request)
+        let req = try makeRequest(path: "/api/crons/create", method: "POST", body: body)
+        let data = try await performRaw(req)
+        return try decoder.decode(RemoteActionResponse.self, from: data)
+    }
+
+    public func deleteCronRoutine(id: String) async throws -> RemoteActionResponse {
+        let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        let req = try makeRequest(path: "/api/crons/\(encoded)", method: "DELETE")
+        let data = try await performRaw(req)
+        return try decoder.decode(RemoteActionResponse.self, from: data)
+    }
+
+    public func fetchBrowserStatus() async throws -> LiveBrowserStatusDTO {
+        let req = try makeRequest(path: "/api/browser/status")
+        let data = try await performRaw(req)
+        return try decoder.decode(LiveBrowserStatusDTO.self, from: data)
+    }
+
+    public func navigateBrowser(url: String) async throws -> LiveBrowserStatusDTO {
+        let body = try encoder.encode(LiveBrowserNavigateRequest(url: url))
+        let req = try makeRequest(path: "/api/browser/navigate", method: "POST", body: body)
+        let data = try await performRaw(req)
+        return try decoder.decode(LiveBrowserStatusDTO.self, from: data)
+    }
+
+    public func browserAction(_ action: LiveBrowserActionRequest) async throws -> LiveBrowserStatusDTO {
+        let body = try encoder.encode(action)
+        let req = try makeRequest(path: "/api/browser/action", method: "POST", body: body)
+        let data = try await performRaw(req)
+        return try decoder.decode(LiveBrowserStatusDTO.self, from: data)
+    }
+
+    public func fetchBrowserScreenshot() async throws -> Data {
+        let req = try makeRequest(path: "/api/browser/screenshot")
+        return try await performRaw(req)
+    }
+
+    public func synthesizeSpeech(text: String, voice: String? = nil) async throws -> Data {
+        let body = try encoder.encode(VoiceTTSRequest(text: text, voice: voice))
+        let req = try makeRequest(path: "/api/voice/tts", method: "POST", body: body)
+        return try await performRaw(req)
+    }
+
+    public func fetchCoachingSummary() async throws -> CoachingSummaryDTO {
+        let req = try makeRequest(path: "/api/coaching/summary")
+        let data = try await performRaw(req)
+        return try decoder.decode(CoachingSummaryDTO.self, from: data)
+    }
+
+    public func fetchMediaStatus() async throws -> MediaStatusDTO {
+        let req = try makeRequest(path: "/api/media/status")
+        let data = try await performRaw(req)
+        return try decoder.decode(MediaStatusDTO.self, from: data)
+    }
+
+    public func generateMedia(_ request: MediaGenerateRequest) async throws -> MediaGenerateResponse {
+        let body = try encoder.encode(request)
+        let req = try makeRequest(path: "/api/media/generate", method: "POST", body: body)
+        let data = try await performRaw(req)
+        return try decoder.decode(MediaGenerateResponse.self, from: data)
+    }
+
     // MARK: Hermes Sessions & Agentic Runs
 
     public func listSessions(profile: String = "default", limit: Int = 50) async throws -> [HermesSessionDTO] {

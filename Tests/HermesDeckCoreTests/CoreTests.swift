@@ -642,4 +642,55 @@ final class CoreTests: XCTestCase {
             XCTFail("Expected unknown for empty tool.progress")
         }
     }
+
+    func testSentinelForgetTopicExportAndMarkdownBlockParser() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let db = BrainDatabase(dbPath: tmpDir.appendingPathComponent("brain.db").path)
+        db.ensureSchema()
+
+        // Default Sentinel rules seeded
+        let seeded = db.listSentinelRules()
+        XCTAssertGreaterThanOrEqual(seeded.count, 8)
+        XCTAssertEqual(db.evaluateSentinel(tool: "iphone_reminders_list").policy, "auto")
+        XCTAssertEqual(db.evaluateSentinel(tool: "infra_reboot_pve").policy, "deny")
+
+        // Custom rule upsert + audit
+        _ = db.upsertSentinelRule(toolPattern: "mail_send", accessLevel: "external", policy: "deny", note: "Strict")
+        XCTAssertEqual(db.evaluateSentinel(tool: "mail_send").policy, "deny")
+        let entry = try XCTUnwrap(db.recordSentinelAudit(tool: "mail_send", accessLevel: "external", decision: "denied", summary: "Test", secretName: "SMTP_KEY", source: "unit"))
+        XCTAssertEqual(entry.secretName, "SMTP_KEY")
+        XCTAssertEqual(db.listSentinelAudit(limit: 5).first?.decision, "denied")
+        XCTAssertTrue(db.deleteSentinelRule(pattern: "mail_send"))
+
+        // Transparent memory update / forget-topic / export
+        let id = try XCTUnwrap(db.remember(content: "Ancien budget mensuel 500 euros", kind: "preference", subject: "Budget 2025", tags: "finance", importance: 6))
+        XCTAssertTrue(db.updateMemory(id: Int(id), content: "Nouveau budget mensuel 700 euros"))
+        let exported = db.exportActiveMemoriesMarkdown()
+        XCTAssertTrue(exported.contains("700 euros"))
+        XCTAssertEqual(db.forgetTopic(query: "budget"), 1)
+        XCTAssertFalse(db.exportActiveMemoriesMarkdown().contains("700 euros"))
+
+        // MarkdownBlockParser
+        let md = """
+        Voici le résumé :
+
+        ```swift
+        print("OK")
+        ```
+
+        | Outil | Statut |
+        | --- | --- |
+        | Sentinel | Actif |
+
+        Voir rapport.pdf et capture.png.
+        """
+        let blocks = MarkdownBlockParser.parse(md)
+        XCTAssertEqual(blocks.count, 4)
+        XCTAssertEqual(blocks[1], .code(language: "swift", code: "print(\"OK\")"))
+        XCTAssertEqual(blocks[2], .table(headers: ["Outil", "Statut"], rows: [["Sentinel", "Actif"]]))
+        XCTAssertEqual(MarkdownBlockParser.extractArtifactNames(from: md), ["rapport.pdf", "capture.png"])
+    }
 }

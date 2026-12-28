@@ -1019,5 +1019,49 @@ private struct CompanionSettingsCard: View {
             }
             remainingSeconds = max(0, Int(ceil(exp.timeIntervalSinceNow)))
         }
+
+        GlassCard(padding: 14, radius: 18) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Image(systemName: "sparkles.rectangle.stack.fill")
+                        .foregroundStyle(palette.accent)
+                    Text("Suite Muse Locale v3.0")
+                        .font(.system(size: 13.5, weight: .semibold))
+                    Spacer()
+                    Text("100 % local")
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .deckGlassPill(tint: DeckTheme.statusOK)
+                }
+
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    museStatTile("Sentinel", value: "\(store.brainDB.listSentinelRules().count) règles", icon: "shield.checkered", color: palette.accent)
+                    museStatTile("Audit", value: "\(store.brainDB.listSentinelAudit(limit: 100).count) logs", icon: "list.bullet.clipboard", color: DeckTheme.statusOK)
+                    museStatTile("Artifacts", value: "\(CompanionServer.listArtifacts().count) fichiers", icon: "doc.richtext", color: DeckTheme.cpuColor)
+                    museStatTile("Média", value: CompanionServer.detectMediaStatus().available ? "Prêt" : "Config", icon: "wand.and.stars", color: DeckTheme.powerColor)
+                }
+            }
+        }
+    }
+
+    private func museStatTile(_ title: String, value: String, icon: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(color)
+                Text(title)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            }
+            Text(value)
+                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }

@@ -28,6 +28,7 @@ final class CompanionServer: @unchecked Sendable {
 
     private let auth: CompanionAuth
     private let phoneNodeHub: PhoneNodeHub
+    private let liveBrowser = LiveBrowserController()
     private weak var store: DeckStore?
     private let queue = DispatchQueue(label: "ai.hermes.deck.companion", qos: .userInitiated, attributes: .concurrent)
     private let monitorQueue = DispatchQueue(label: "ai.hermes.deck.companion.netmon", qos: .utility)
@@ -406,7 +407,7 @@ final class CompanionServer: @unchecked Sendable {
             let payload: [String: Any] = [
                 "ok": true,
                 "hostName": CompanionAuth.hostDisplayName(),
-                "version": "2.6.0",
+                "version": "3.0.0",
             ]
             sendJSONObject(conn: conn, status: 200, object: payload, release: release)
             return
@@ -647,8 +648,190 @@ final class CompanionServer: @unchecked Sendable {
                 sendJSON(conn: conn, status: 400, message: "Invalid invoke request", release: release)
                 return
             }
+            let verdict = await MainActor.run { store.brainDB.evaluateSentinel(tool: body.tool) }
+            if verdict.policy == "deny" {
+                await MainActor.run {
+                    _ = store.brainDB.recordSentinelAudit(
+                        tool: body.tool,
+                        accessLevel: verdict.accessLevel,
+                        decision: "denied",
+                        summary: "Bloqué par règle Sentinel",
+                        source: "iphone-bridge"
+                    )
+                }
+                sendEncodable(
+                    conn: conn,
+                    status: 200,
+                    value: PhoneNodeInvokeResponse(ok: false, resultJSON: "{}", error: "Bloqué par la politique Sentinel (\(body.tool))."),
+                    release: release
+                )
+                return
+            }
             let invokeResp = await phoneNodeHub.invoke(tool: body.tool, argumentsJSON: body.argumentsJSON)
+            await MainActor.run {
+                _ = store.brainDB.recordSentinelAudit(
+                    tool: body.tool,
+                    accessLevel: verdict.accessLevel,
+                    decision: invokeResp.ok ? "allowed" : "error",
+                    summary: invokeResp.ok ? String(invokeResp.resultJSON.prefix(120)) : (invokeResp.error ?? "Erreur"),
+                    source: "iphone-bridge"
+                )
+            }
             sendEncodable(conn: conn, status: 200, value: invokeResp, release: release)
+
+        // MARK: Sentinel Rules & Audit
+        case ("GET", "/api/sentinel/rules"):
+            let rules = await MainActor.run { store.brainDB.listSentinelRules() }
+            sendEncodable(conn: conn, status: 200, value: rules, release: release)
+
+        case ("POST", "/api/sentinel/rules"):
+            guard let body = try? decoder.decode(SentinelRuleUpsertRequest.self, from: req.body),
+                  let saved = await MainActor.run(body: {
+                      store.brainDB.upsertSentinelRule(
+                          toolPattern: body.toolPattern,
+                          accessLevel: body.accessLevel,
+                          policy: body.policy,
+                          note: body.note
+                      )
+                  }) else {
+                sendJSON(conn: conn, status: 400, message: "Invalid Sentinel rule", release: release)
+                return
+            }
+            sendEncodable(conn: conn, status: 200, value: saved, release: release)
+
+        case ("GET", "/api/sentinel/audit"):
+            let limit = min(max(Int(req.queryItems["limit"] ?? "80") ?? 80, 1), 250)
+            let rows = await MainActor.run { store.brainDB.listSentinelAudit(limit: limit) }
+            sendEncodable(conn: conn, status: 200, value: rows, release: release)
+
+        // MARK: Transparent Memory Forget-Topic & Export
+        case ("POST", "/api/brain/forget-topic"):
+            guard let body = try? decoder.decode(BrainForgetTopicRequest.self, from: req.body) else {
+                sendJSON(conn: conn, status: 400, message: "Invalid forget-topic payload", release: release)
+                return
+            }
+            let count = await MainActor.run { () -> Int in
+                let c = store.brainDB.forgetTopic(query: body.query)
+                if c > 0 { store.refreshAll(force: true) }
+                return c
+            }
+            let msg = count > 0 ? "\(count) souvenir(s) oublié(s)" : "Aucun souvenir correspondant"
+            sendEncodable(conn: conn, status: 200, value: BrainForgetTopicResponse(ok: true, archivedCount: count, message: msg), release: release)
+
+        case ("GET", "/api/brain/export"):
+            let md = await MainActor.run { store.brainDB.exportActiveMemoriesMarkdown() }
+            sendRawResponse(conn: conn, status: 200, contentType: "text/markdown; charset=utf-8", body: Data(md.utf8), release: release)
+
+        // MARK: Artifacts Vault
+        case ("GET", "/api/artifacts"):
+            let list = Self.listArtifacts()
+            sendEncodable(conn: conn, status: 200, value: list, release: release)
+
+        case ("POST", "/api/artifacts/upload"):
+            guard let body = try? decoder.decode(ArtifactUploadRequest.self, from: req.body),
+                  let data = Data(base64Encoded: body.base64Data),
+                  !data.isEmpty,
+                  data.count <= 20 * 1024 * 1024 else {
+                sendJSON(conn: conn, status: 400, message: "Invalid artifact upload (max 20 MB)", release: release)
+                return
+            }
+            let safeName = Self.sanitizeFilename(body.filename)
+            let dir = Self.artifactsDirectory()
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let target = dir.appendingPathComponent(safeName)
+            do {
+                try data.write(to: target, options: .atomic)
+                let dto = ArtifactDTO(
+                    name: safeName,
+                    sizeBytes: data.count,
+                    mimeType: Self.mimeType(for: safeName),
+                    modifiedAt: Date(),
+                    urlPath: "/api/artifacts/file/\(safeName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? safeName)"
+                )
+                sendEncodable(conn: conn, status: 201, value: dto, release: release)
+            } catch {
+                sendJSON(conn: conn, status: 500, message: "Write failed", release: release)
+            }
+
+        // MARK: Routines Create
+        case ("POST", "/api/crons/create"):
+            guard let body = try? decoder.decode(RoutineCreateRequest.self, from: req.body) else {
+                sendJSON(conn: conn, status: 400, message: "Invalid routine payload", release: release)
+                return
+            }
+            let res = Self.createCronJob(body)
+            if res.ok {
+                await MainActor.run { store.refreshAll(force: true) }
+            }
+            sendEncodable(conn: conn, status: res.ok ? 201 : 400, value: res, release: release)
+
+        // MARK: Live Browser
+        case ("GET", "/api/browser/status"):
+            sendEncodable(conn: conn, status: 200, value: liveBrowser.status(), release: release)
+
+        case ("GET", "/api/browser/screenshot"):
+            guard let png = liveBrowser.screenshotData() else {
+                sendJSON(conn: conn, status: 404, message: "No browser screenshot available", release: release)
+                return
+            }
+            sendRawResponse(conn: conn, status: 200, contentType: "image/png", body: png, release: release)
+
+        case ("POST", "/api/browser/navigate"):
+            guard let body = try? decoder.decode(LiveBrowserNavigateRequest.self, from: req.body),
+                  !body.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                sendJSON(conn: conn, status: 400, message: "Invalid URL", release: release)
+                return
+            }
+            let status = await liveBrowser.navigate(url: body.url)
+            await MainActor.run {
+                _ = store.brainDB.recordSentinelAudit(
+                    tool: "live_browser_navigate",
+                    accessLevel: "read",
+                    decision: "allowed",
+                    summary: String(status.url.prefix(120)),
+                    source: "live-browser"
+                )
+            }
+            sendEncodable(conn: conn, status: 200, value: status, release: release)
+
+        case ("POST", "/api/browser/action"):
+            guard let body = try? decoder.decode(LiveBrowserActionRequest.self, from: req.body) else {
+                sendJSON(conn: conn, status: 400, message: "Invalid browser action", release: release)
+                return
+            }
+            let status = await liveBrowser.perform(action: body.action)
+            sendEncodable(conn: conn, status: 200, value: status, release: release)
+
+        // MARK: Voice TTS (edge-tts Vivienne with offline macOS say fallback)
+        case ("POST", "/api/voice/tts"):
+            guard let body = try? decoder.decode(VoiceTTSRequest.self, from: req.body),
+                  !body.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                sendJSON(conn: conn, status: 400, message: "Empty TTS text", release: release)
+                return
+            }
+            guard let audio = await Self.synthesizeSpeechLocal(text: body.text, voice: body.voice) else {
+                sendJSON(conn: conn, status: 500, message: "TTS generation failed", release: release)
+                return
+            }
+            sendRawResponse(conn: conn, status: 200, contentType: audio.contentType, body: audio.data, release: release)
+
+        // MARK: Coaching (Santé / Budget / Wishlist)
+        case ("GET", "/api/coaching/summary"):
+            let summary = await MainActor.run { Self.buildCoachingSummary(brainDB: store.brainDB) }
+            sendEncodable(conn: conn, status: 200, value: summary, release: release)
+
+        // MARK: Local Media Studio
+        case ("GET", "/api/media/status"):
+            sendEncodable(conn: conn, status: 200, value: Self.detectMediaStatus(), release: release)
+
+        case ("POST", "/api/media/generate"):
+            guard let body = try? decoder.decode(MediaGenerateRequest.self, from: req.body),
+                  !body.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                sendJSON(conn: conn, status: 400, message: "Invalid media prompt", release: release)
+                return
+            }
+            let resp = await Self.generateMediaLocal(body)
+            sendEncodable(conn: conn, status: resp.ok ? 201 : 501, value: resp, release: release)
 
         case ("POST", "/api/health/sync"):
             guard let body = try? decoder.decode(HealthSyncRequest.self, from: req.body) else {
@@ -733,6 +916,57 @@ final class CompanionServer: @unchecked Sendable {
                     return
                 }
                 sendEncodable(conn: conn, status: 200, value: updated, release: release)
+                return
+            }
+            if req.method == "DELETE", req.path.hasPrefix("/api/sentinel/rules/") {
+                let raw = String(req.path.dropFirst("/api/sentinel/rules/".count))
+                let pattern = raw.removingPercentEncoding ?? raw
+                let ok = await MainActor.run { store.brainDB.deleteSentinelRule(pattern: pattern) }
+                sendEncodable(conn: conn, status: ok ? 200 : 404, value: RemoteActionResponse(ok: ok, message: ok ? "Règle supprimée" : "Introuvable"), release: release)
+                return
+            }
+            if req.method == "GET", req.path.hasPrefix("/api/artifacts/file/") {
+                let raw = String(req.path.dropFirst("/api/artifacts/file/".count))
+                let decoded = raw.removingPercentEncoding ?? raw
+                let safeName = Self.sanitizeFilename(decoded)
+                let fileURL = Self.artifactsDirectory().appendingPathComponent(safeName)
+                guard let data = try? Data(contentsOf: fileURL) else {
+                    sendJSON(conn: conn, status: 404, message: "Artifact introuvable", release: release)
+                    return
+                }
+                sendRawResponse(conn: conn, status: 200, contentType: Self.mimeType(for: safeName), body: data, release: release)
+                return
+            }
+            if (req.method == "PATCH" || req.method == "POST"), req.path.hasPrefix("/api/brain/memories/") {
+                let idStr = String(req.path.dropFirst("/api/brain/memories/".count))
+                guard let id = Int(idStr),
+                      let body = try? decoder.decode(BrainMemoryUpdateRequest.self, from: req.body) else {
+                    sendJSON(conn: conn, status: 400, message: "Invalid memory update payload", release: release)
+                    return
+                }
+                let ok = await MainActor.run { () -> Bool in
+                    let res = store.brainDB.updateMemory(
+                        id: id,
+                        kind: body.kind,
+                        subject: body.subject,
+                        content: body.content,
+                        tags: body.tags,
+                        importance: body.importance
+                    )
+                    if res { store.refreshAll(force: true) }
+                    return res
+                }
+                sendEncodable(conn: conn, status: ok ? 200 : 404, value: RemoteActionResponse(ok: ok, message: ok ? "Souvenir mis à jour" : "Introuvable"), release: release)
+                return
+            }
+            if req.method == "DELETE", req.path.hasPrefix("/api/crons/") {
+                let rawId = String(req.path.dropFirst("/api/crons/".count))
+                let id = rawId.removingPercentEncoding ?? rawId
+                let res = Self.deleteCronJob(id: id)
+                if res.ok {
+                    await MainActor.run { store.refreshAll(force: true) }
+                }
+                sendEncodable(conn: conn, status: res.ok ? 200 : 404, value: res, release: release)
                 return
             }
             if req.method == "DELETE", req.path.hasPrefix("/api/brain/memories/") {
@@ -1040,6 +1274,296 @@ final class CompanionServer: @unchecked Sendable {
             return comps[idx + 1]
         }
         return nil
+    }
+
+    // MARK: - Muse Local Helpers (Artifacts, Routines, Voice TTS, Coaching, Media)
+
+    static func artifactsDirectory() -> URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".hermes/artifacts")
+    }
+
+    static func sanitizeFilename(_ raw: String) -> String {
+        let base = URL(fileURLWithPath: raw).lastPathComponent
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-"))
+        let cleaned = String(base.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" })
+        let trimmed = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        return trimmed.isEmpty ? "artifact.bin" : String(trimmed.prefix(120))
+    }
+
+    static func mimeType(for filename: String) -> String {
+        switch URL(fileURLWithPath: filename).pathExtension.lowercased() {
+        case "pdf": return "application/pdf"
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "webp": return "image/webp"
+        case "md": return "text/markdown; charset=utf-8"
+        case "txt", "log": return "text/plain; charset=utf-8"
+        case "csv": return "text/csv; charset=utf-8"
+        case "json": return "application/json; charset=utf-8"
+        case "mp3": return "audio/mpeg"
+        case "m4a": return "audio/mp4"
+        case "wav": return "audio/wav"
+        default: return "application/octet-stream"
+        }
+    }
+
+    static func listArtifacts() -> [ArtifactDTO] {
+        let dir = artifactsDirectory()
+        let fm = FileManager.default
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        guard let entries = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return [] }
+        return entries.compactMap { url in
+            let rv = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey])
+            guard rv?.isRegularFile == true else { return nil }
+            let name = url.lastPathComponent
+            let encoded = name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? name
+            return ArtifactDTO(
+                name: name,
+                sizeBytes: rv?.fileSize ?? 0,
+                mimeType: mimeType(for: name),
+                modifiedAt: rv?.contentModificationDate ?? Date(),
+                urlPath: "/api/artifacts/file/\(encoded)"
+            )
+        }
+        .sorted { $0.modifiedAt > $1.modifiedAt }
+    }
+
+    private static func jobsFileURL() -> URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".hermes/cron/jobs.json")
+    }
+
+    static func createCronJob(_ req: RoutineCreateRequest) -> RemoteActionResponse {
+        let cleanName = req.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSched = req.schedule.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanPrompt = req.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty, !cleanSched.isEmpty, !cleanPrompt.isEmpty else {
+            return RemoteActionResponse(ok: false, message: "Nom, planning et consigne requis")
+        }
+        let url = jobsFileURL()
+        guard let data = try? Data(contentsOf: url),
+              var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return RemoteActionResponse(ok: false, message: "jobs.json inaccessible")
+        }
+        var jobs = (root["jobs"] as? [[String: Any]]) ?? []
+        let id = "routine_" + String(UUID().uuidString.prefix(12)).lowercased()
+        let scheduleDict: [String: Any]
+        if cleanSched.lowercased().hasPrefix("every "),
+           let mins = Int(cleanSched.dropFirst(6).replacingOccurrences(of: "m", with: "").trimmingCharacters(in: .whitespaces)) {
+            scheduleDict = ["kind": "interval", "minutes": max(1, mins), "display": "every \(max(1, mins))m"]
+        } else {
+            scheduleDict = ["kind": "cron", "expr": cleanSched, "display": cleanSched]
+        }
+        let nowISO = ISO8601DateFormatter().string(from: Date())
+        let job: [String: Any] = [
+            "id": id,
+            "name": cleanName,
+            "prompt": cleanPrompt,
+            "schedule": scheduleDict,
+            "schedule_display": cleanSched,
+            "enabled": req.enabled,
+            "state": req.enabled ? "scheduled" : "paused",
+            "created_at": nowISO,
+            "deliver": "local",
+            "reasoning_effort": "low",
+        ]
+        jobs.append(job)
+        root["jobs"] = jobs
+        root["updated_at"] = nowISO
+        guard let out = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]) else {
+            return RemoteActionResponse(ok: false, message: "Erreur sérialisation jobs.json")
+        }
+        do {
+            try out.write(to: url, options: .atomic)
+            return RemoteActionResponse(ok: true, message: "Routine « \(cleanName) » créée (\(id))")
+        } catch {
+            return RemoteActionResponse(ok: false, message: "Écriture jobs.json échouée")
+        }
+    }
+
+    static func deleteCronJob(id: String) -> RemoteActionResponse {
+        let url = jobsFileURL()
+        guard let data = try? Data(contentsOf: url),
+              var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return RemoteActionResponse(ok: false, message: "jobs.json inaccessible")
+        }
+        var jobs = (root["jobs"] as? [[String: Any]]) ?? []
+        let before = jobs.count
+        jobs.removeAll { (($0["id"] as? String) ?? "") == id }
+        guard jobs.count < before else {
+            return RemoteActionResponse(ok: false, message: "Routine introuvable")
+        }
+        root["jobs"] = jobs
+        root["updated_at"] = ISO8601DateFormatter().string(from: Date())
+        guard let out = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]) else {
+            return RemoteActionResponse(ok: false, message: "Erreur sérialisation jobs.json")
+        }
+        do {
+            try out.write(to: url, options: .atomic)
+            return RemoteActionResponse(ok: true, message: "Routine supprimée")
+        } catch {
+            return RemoteActionResponse(ok: false, message: "Écriture jobs.json échouée")
+        }
+    }
+
+    static func synthesizeSpeechLocal(text rawText: String, voice: String?) async -> (data: Data, contentType: String)? {
+        let cleaned = String(rawText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(900))
+        guard !cleaned.isEmpty else { return nil }
+        let selectedVoice = (voice?.isEmpty == false) ? voice! : "fr-FR-VivienneMultilingualNeural"
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let edgeBin = "\(home)/Library/Python/3.9/bin/edge-tts"
+
+        return await Task.detached(priority: .userInitiated) { () -> (Data, String)? in
+            let tmpDir = FileManager.default.temporaryDirectory
+            let stamp = UUID().uuidString
+
+            // 1. High-quality natural French voice via edge-tts
+            if FileManager.default.isExecutableFile(atPath: edgeBin) {
+                let mp3 = tmpDir.appendingPathComponent("hd_tts_\(stamp).mp3")
+                defer { try? FileManager.default.removeItem(at: mp3) }
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: edgeBin)
+                proc.arguments = ["--voice", selectedVoice, "--text", cleaned, "--write-media", mp3.path]
+                proc.standardOutput = FileHandle.nullDevice
+                proc.standardError = FileHandle.nullDevice
+                if (try? proc.run()) != nil {
+                    proc.waitUntilExit()
+                    if proc.terminationStatus == 0, let d = try? Data(contentsOf: mp3), d.count > 256 {
+                        return (d, "audio/mpeg")
+                    }
+                }
+            }
+
+            // 2. 100% offline macOS fallback (`say` -> `afconvert` M4A)
+            let aiff = tmpDir.appendingPathComponent("hd_tts_\(stamp).aiff")
+            let m4a = tmpDir.appendingPathComponent("hd_tts_\(stamp).m4a")
+            defer {
+                try? FileManager.default.removeItem(at: aiff)
+                try? FileManager.default.removeItem(at: m4a)
+            }
+            let say = Process()
+            say.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+            say.arguments = ["-o", aiff.path, cleaned]
+            say.standardOutput = FileHandle.nullDevice
+            say.standardError = FileHandle.nullDevice
+            guard (try? say.run()) != nil else { return nil }
+            say.waitUntilExit()
+            guard say.terminationStatus == 0 else { return nil }
+
+            let conv = Process()
+            conv.executableURL = URL(fileURLWithPath: "/usr/bin/afconvert")
+            conv.arguments = ["-f", "m4af", "-d", "aac", aiff.path, m4a.path]
+            conv.standardOutput = FileHandle.nullDevice
+            conv.standardError = FileHandle.nullDevice
+            guard (try? conv.run()) != nil else { return nil }
+            conv.waitUntilExit()
+            if conv.terminationStatus == 0, let d = try? Data(contentsOf: m4a), d.count > 256 {
+                return (d, "audio/mp4")
+            }
+            return nil
+        }.value
+    }
+
+    static func buildCoachingSummary(brainDB: BrainDatabase) -> CoachingSummaryDTO {
+        let health = brainDB.search(query: "iPhone", kind: nil, limit: 40)
+            .filter {
+                let s = "\($0.subject) \($0.tags)".lowercased()
+                return s.contains("activité") || s.contains("santé") || s.contains("health") || s.contains("pas") || s.contains("sommeil")
+            }
+            .map { BrainMemoryDTO(from: $0) }
+        let budget = brainDB.search(query: "facture", kind: nil, limit: 25)
+            + brainDB.search(query: "abonnement", kind: nil, limit: 25)
+        var dedupBudget: [BrainMemoryDTO] = []
+        var seenIds = Set<Int>()
+        for m in budget where !seenIds.contains(m.id) {
+            seenIds.insert(m.id)
+            dedupBudget.append(BrainMemoryDTO(from: m))
+        }
+
+        let fm = FileManager.default
+        let invoicesDir = fm.homeDirectoryForCurrentUser.appendingPathComponent("Documents/Factures")
+        let invoices: [String] = ((try? fm.contentsOfDirectory(at: invoicesDir, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])) ?? [])
+            .sorted {
+                let d1 = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let d2 = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                return d1 > d2
+            }
+            .prefix(12)
+            .map(\.lastPathComponent)
+
+        let wishlistURL = fm.homeDirectoryForCurrentUser.appendingPathComponent(".hermes/memories/wishlist.md")
+        let wishlistRaw = (try? String(contentsOf: wishlistURL, encoding: .utf8)) ?? ""
+        let wishlistItems = wishlistRaw.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { $0.hasPrefix("- ") || $0.hasPrefix("* ") }
+            .map { String($0.dropFirst(2)) }
+            .prefix(12)
+            .map { $0 }
+
+        let alerts = brainDB.listNotifications(includeArchived: false, limit: 40)
+            .filter { $0.category == "wishlist" }
+
+        return CoachingSummaryDTO(
+            healthEntries: Array(health.prefix(10)),
+            invoices: invoices,
+            budgetNotes: Array(dedupBudget.prefix(10)),
+            wishlistItems: Array(wishlistItems),
+            wishlistAlerts: Array(alerts.prefix(10))
+        )
+    }
+
+    static func detectMediaStatus() -> MediaStatusDTO {
+        let fm = FileManager.default
+        if fm.isExecutableFile(atPath: "/opt/homebrew/bin/mflux-generate") {
+            return MediaStatusDTO(available: true, backend: "mflux", detail: "MLX Flux prêt sur M5 Pro")
+        }
+        if fm.isExecutableFile(atPath: "/opt/homebrew/bin/llama-diffusion-cli") {
+            let modelsDir = fm.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/models")
+            let files = (try? fm.contentsOfDirectory(atPath: modelsDir.path)) ?? []
+            let hasDiffModel = files.contains { $0.lowercased().contains("flux") || $0.lowercased().contains("sd") || $0.lowercased().contains("diffusion") }
+            if hasDiffModel {
+                return MediaStatusDTO(available: true, backend: "llama-diffusion-cli", detail: "Diffusion locale prête")
+            }
+            return MediaStatusDTO(available: false, backend: "llama-diffusion-cli", detail: "Moteur détecté — aucun poids diffusion dans ~/.local/share/models")
+        }
+        return MediaStatusDTO(available: false, backend: "none", detail: "Installez mflux ou ajoutez un modèle GGUF diffusion")
+    }
+
+    static func generateMediaLocal(_ req: MediaGenerateRequest) async -> MediaGenerateResponse {
+        let st = detectMediaStatus()
+        guard st.available else {
+            return MediaGenerateResponse(ok: false, artifact: nil, message: st.detail)
+        }
+        let dir = artifactsDirectory()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let filename = "muse_\(Int(Date().timeIntervalSince1970)).png"
+        let outURL = dir.appendingPathComponent(filename)
+        if st.backend == "mflux" {
+            let ok = await Task.detached(priority: .utility) { () -> Bool in
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/opt/homebrew/bin/mflux-generate")
+                p.arguments = [
+                    "--prompt", req.prompt,
+                    "--steps", String(max(1, min(req.steps, 20))),
+                    "--width", String(max(256, min(req.width, 1024))),
+                    "--height", String(max(256, min(req.height, 1024))),
+                    "--output", outURL.path,
+                ]
+                p.standardOutput = FileHandle.nullDevice
+                p.standardError = FileHandle.nullDevice
+                guard (try? p.run()) != nil else { return false }
+                p.waitUntilExit()
+                return p.terminationStatus == 0 && FileManager.default.fileExists(atPath: outURL.path)
+            }.value
+            if ok, let size = (try? FileManager.default.attributesOfItem(atPath: outURL.path)[.size]) as? Int {
+                let art = ArtifactDTO(name: filename, sizeBytes: size, mimeType: "image/png", modifiedAt: Date(), urlPath: "/api/artifacts/file/\(filename)")
+                return MediaGenerateResponse(ok: true, artifact: art, message: "Image générée")
+            }
+        }
+        return MediaGenerateResponse(ok: false, artifact: nil, message: "Échec génération locale (\(st.backend))")
     }
 
     // MARK: - HTTP Response Helpers

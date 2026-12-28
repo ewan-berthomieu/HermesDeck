@@ -55,7 +55,29 @@ struct HermesDeckIOSApp: App {
                 }
                 .tint(IOSTheme.accent)
 
-                if let banner = inbox.activeBanner {
+                if chatVM.isStreaming && selectedTab != 0 {
+                    Button {
+                        selectedTab = 0
+                    } label: {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.mini).tint(IOSTheme.accent)
+                            Text(chatVM.commentary.isEmpty ? "Hermes travaille en direct…" : chatVM.commentary)
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                            Spacer()
+                            Image(systemName: "arrow.up.right")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(IOSTheme.accent)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .iosGlassPill(tint: IOSTheme.accent)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 6)
+                    }
+                    .buttonStyle(.plain)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                } else if let banner = inbox.activeBanner {
                     Button {
                         inbox.dismissBanner()
                         chatVM.openNotificationForReply(banner)
