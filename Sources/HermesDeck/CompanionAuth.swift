@@ -160,6 +160,14 @@ final class CompanionAuth: @unchecked Sendable {
         Host.current().localizedName ?? ProcessInfo.processInfo.hostName
     }
 
+    static func localBonjourHost(port: Int) -> String? {
+        let raw = ProcessInfo.processInfo.hostName
+        if let url = CompanionNetworkHelpers.bonjourURL(hostName: raw, port: port) {
+            return url
+        }
+        return CompanionNetworkHelpers.bonjourURL(hostName: hostDisplayName(), port: port)
+    }
+
     private static func enumerateIPv4Interfaces() -> [(name: String, ip: String)] {
         var results: [(name: String, ip: String)] = []
         var ifaddr: UnsafeMutablePointer<ifaddrs>?

@@ -304,6 +304,22 @@ final class NotificationInboxManager: ObservableObject {
 
     // MARK: - Background App Refresh (Zero Paid APNs Required)
 
+    /// Must be called strictly from `application(_:didFinishLaunchingWithOptions:)`.
+    /// Declared `nonisolated` so Swift 6 does not assert `@MainActor` when `BGTaskScheduler`
+    /// invokes the launch handler on its private background serial queue.
+    nonisolated static func registerBackgroundRefresh() {
+        BGTaskScheduler.shared.register(
+            forTaskWithIdentifier: refreshTaskIdentifier,
+            using: nil
+        ) { task in
+            guard let refreshTask = task as? BGAppRefreshTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            handleBackgroundRefreshTask(refreshTask)
+        }
+    }
+
     func scheduleBackgroundRefresh() {
         Self.enqueueBackgroundRefresh()
     }

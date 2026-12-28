@@ -180,7 +180,19 @@ final class PhoneNodeClient: ObservableObject {
         let env = PhoneNodeEnvelope(type: "hello", status: status)
         guard let data = try? encoder.encode(env),
               let text = String(data: data, encoding: .utf8) else { return }
-        Task { try? await task.send(.string(text)) }
+        let runID = activeRunID
+        Task { [weak self] in
+            do {
+                try await task.send(.string(text))
+                if let self, self.activeRunID == runID {
+                    self.isConnected = true
+                }
+            } catch {
+                if let self, self.activeRunID == runID {
+                    self.isConnected = false
+                }
+            }
+        }
     }
 
     private func connectNow() {
@@ -197,7 +209,7 @@ final class PhoneNodeClient: ObservableObject {
         let wsTask = URLSession.shared.webSocketTask(with: req)
         task = wsTask
         wsTask.resume()
-        isConnected = true
+        isConnected = false
         sendHello()
 
         receiveNext(wsTask: wsTask, runID: runID)
@@ -220,6 +232,7 @@ final class PhoneNodeClient: ObservableObject {
                 guard let self, self.activeRunID == runID else { return }
                 switch result {
                 case .success(let message):
+                    self.isConnected = true
                     if case .string(let text) = message {
                         await self.handleIncoming(text: text, wsTask: wsTask)
                     }

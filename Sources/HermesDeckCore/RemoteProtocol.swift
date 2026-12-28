@@ -664,4 +664,55 @@ public enum CompanionNetworkHelpers {
         }
         return "/p/\(trimmed)"
     }
+
+    /// Converts a display/host name such as `"MacBook Pro"` or `"MacBook-Pro.local"` into
+    /// a DHCP-proof Bonjour HTTP URL (`"http://MacBook-Pro.local:8742"`).
+    public static func bonjourURL(hostName: String, port: Int = 8742) -> String? {
+        var cleaned = hostName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        let lower = cleaned.lowercased()
+        if lower == "localhost" || isPrivateOrTunnelIPv4(cleaned) || cleaned == "127.0.0.1" {
+            return nil
+        }
+        // Normalize spaces / apostrophes and fold diacritics for valid mDNS label
+        let folded = cleaned.folding(options: [.diacriticInsensitive], locale: nil)
+        cleaned = folded
+            .replacingOccurrences(of: "’", with: "")
+            .replacingOccurrences(of: "'", with: "")
+            .replacingOccurrences(of: " ", with: "-")
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-."))
+        cleaned = String(cleaned.unicodeScalars.filter { allowed.contains($0) })
+        while cleaned.contains("--") { cleaned = cleaned.replacingOccurrences(of: "--", with: "-") }
+        while cleaned.hasPrefix("-") { cleaned.removeFirst() }
+        while cleaned.hasSuffix("-") || cleaned.hasSuffix(".") { cleaned.removeLast() }
+        guard !cleaned.isEmpty else { return nil }
+        if !cleaned.lowercased().hasSuffix(".local") {
+            cleaned += ".local"
+        }
+        let safePort = (1...65535).contains(port) ? port : 8742
+        return "http://\(cleaned):\(safePort)"
+    }
+
+    /// Deduplicates `[baseURL] + fallbackURLs + [derived Bonjour URL]`, preserving priority order.
+    public static func candidateURLs(baseURL: String, fallbackURLs: [String], hostName: String) -> [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+        func append(_ raw: String) {
+            let norm = normalizedBaseURL(raw)
+            guard !norm.isEmpty, !seen.contains(norm) else { return }
+            seen.insert(norm)
+            result.append(norm)
+        }
+        append(baseURL)
+        for fb in fallbackURLs {
+            append(fb)
+        }
+        let refPort = URLComponents(string: normalizedBaseURL(baseURL))?.port
+            ?? fallbackURLs.compactMap { URLComponents(string: normalizedBaseURL($0))?.port }.first
+            ?? 8742
+        if let mdns = bonjourURL(hostName: hostName, port: refPort) {
+            append(mdns)
+        }
+        return result
+    }
 }

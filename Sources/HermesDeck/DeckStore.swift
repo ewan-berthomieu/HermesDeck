@@ -854,7 +854,10 @@ final class DeckStore: ObservableObject {
             setCompanionEnabled(true)
         }
         let detectedList = CompanionAuth.detectAllReachableHosts(configuredBindHost: config.companionBindHost)
-        let urls = detectedList.map { "http://\($0.host):\(config.companionPort)" }
+        var urls = detectedList.map { "http://\($0.host):\(config.companionPort)" }
+        if let bonjourURL = CompanionAuth.localBonjourHost(port: config.companionPort), !urls.contains(bonjourURL) {
+            urls.append(bonjourURL)
+        }
         let primaryURL = urls.first ?? "http://127.0.0.1:\(config.companionPort)"
         let fallbackURLs = Array(urls.dropFirst())
         let (code, expires) = companionAuth.issuePairingCode(ttl: 300)

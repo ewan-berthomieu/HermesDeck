@@ -1,4 +1,3 @@
-import BackgroundTasks
 import SwiftUI
 import UIKit
 
@@ -7,16 +6,7 @@ final class HermesAppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
-        BGTaskScheduler.shared.register(
-            forTaskWithIdentifier: NotificationInboxManager.refreshTaskIdentifier,
-            using: nil
-        ) { task in
-            guard let refreshTask = task as? BGAppRefreshTask else {
-                task.setTaskCompleted(success: false)
-                return
-            }
-            NotificationInboxManager.handleBackgroundRefreshTask(refreshTask)
-        }
+        NotificationInboxManager.registerBackgroundRefresh()
         return true
     }
 }
@@ -134,6 +124,12 @@ struct HermesDeckIOSApp: App {
             }
             .onChange(of: connection.baseURL) { _, newURL in
                 phoneNode.updateConnection(baseURL: newURL, token: connection.token, isPaired: connection.isPaired)
+                if connection.isPaired && !newURL.isEmpty {
+                    Task {
+                        await chatVM.loadSessions()
+                        await inbox.refresh(using: connection)
+                    }
+                }
             }
             .onChange(of: connection.isPaired) { _, paired in
                 phoneNode.updateConnection(baseURL: connection.baseURL, token: connection.token, isPaired: paired)

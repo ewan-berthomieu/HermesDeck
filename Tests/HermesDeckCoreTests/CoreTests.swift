@@ -564,4 +564,29 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(decoded.notification?.id, n1.id)
         XCTAssertEqual(decoded.notification?.sessionId, "sess_123")
     }
+
+    func testBonjourURLAndCandidateDeduplication() {
+        XCTAssertEqual(
+            CompanionNetworkHelpers.bonjourURL(hostName: "MacBook Pro", port: 8742),
+            "http://MacBook-Pro.local:8742"
+        )
+        XCTAssertEqual(
+            CompanionNetworkHelpers.bonjourURL(hostName: "MacBook-Pro.local", port: 8742),
+            "http://MacBook-Pro.local:8742"
+        )
+        XCTAssertNil(CompanionNetworkHelpers.bonjourURL(hostName: "192.168.1.10", port: 8742))
+        XCTAssertNil(CompanionNetworkHelpers.bonjourURL(hostName: "localhost", port: 8742))
+        XCTAssertNil(CompanionNetworkHelpers.bonjourURL(hostName: "", port: 8742))
+
+        let candidates = CompanionNetworkHelpers.candidateURLs(
+            baseURL: "http://192.168.50.10:8742/",
+            fallbackURLs: ["http://10.20.30.40:8742", "http://192.168.50.10:8742"],
+            hostName: "MacBook Pro"
+        )
+        XCTAssertEqual(candidates, [
+            "http://192.168.50.10:8742",
+            "http://10.20.30.40:8742",
+            "http://MacBook-Pro.local:8742",
+        ])
+    }
 }

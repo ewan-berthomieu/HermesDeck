@@ -141,10 +141,10 @@ final class ConnectionManager: ObservableObject {
             isOnline = false
             return
         }
-        // 1. Try current active URL
+        // 1. Fast probe on the current active URL (2.5 s timeout)
         let t0 = Date()
         do {
-            let probe = RemoteClient(baseURL: baseURL, token: token, timeout: 5)
+            let probe = RemoteClient(baseURL: baseURL, token: token, timeout: 2.5)
             _ = try await probe.ping()
             let ms = Int(Date().timeIntervalSince(t0) * 1000)
             isOnline = true
@@ -155,24 +155,43 @@ final class ConnectionManager: ObservableObject {
             lastError = error.localizedDescription
         }
 
-        // 2. Auto-failover seamlessly across LAN <-> WireGuard fallback URLs
-        for candidate in fallbackURLs where candidate != baseURL {
-            let probe = RemoteClient(baseURL: candidate, token: token, timeout: 5)
-            let tc = Date()
-            if (try? await probe.ping()) == true {
-                let ms = Int(Date().timeIntervalSince(tc) * 1000)
-                let newFallbacks = ([baseURL] + fallbackURLs).filter { $0 != candidate }
-                let dedup = Array(NSOrderedSet(array: newFallbacks)) as? [String] ?? newFallbacks
-                baseURL = candidate
-                fallbackURLs = dedup
-                KeychainStore.save(key: Keys.baseURL, value: candidate)
-                KeychainStore.save(key: Keys.fallbackURLs, value: Self.encodeURLList(dedup))
-                await client.updateCredentials(baseURL: candidate, token: token)
-                isOnline = true
-                latencyMs = ms
-                lastError = nil
-                return
+        // 2. Parallel auto-failover across VPN, LAN, and DHCP-proof Bonjour `.local` URL
+        let candidates = Self.candidateURLs(baseURL: baseURL, fallbackURLs: fallbackURLs, hostName: hostName)
+            .filter { $0 != baseURL }
+        let currentToken = token
+
+        let winner = await withTaskGroup(of: (url: String, latencyMs: Int)?.self) { group -> (url: String, latencyMs: Int)? in
+            for candidate in candidates {
+                group.addTask {
+                    let probe = RemoteClient(baseURL: candidate, token: currentToken, timeout: 2.5)
+                    let tc = Date()
+                    if (try? await probe.ping()) == true {
+                        return (url: candidate, latencyMs: Int(Date().timeIntervalSince(tc) * 1000))
+                    }
+                    return nil
+                }
             }
+            for await result in group {
+                if let hit = result {
+                    group.cancelAll()
+                    return hit
+                }
+            }
+            return nil
+        }
+
+        if let winner {
+            let remaining = ([baseURL] + candidates).filter { $0 != winner.url }
+            let dedup = Array(NSOrderedSet(array: remaining)) as? [String] ?? remaining
+            baseURL = winner.url
+            fallbackURLs = dedup
+            KeychainStore.save(key: Keys.baseURL, value: winner.url)
+            KeychainStore.save(key: Keys.fallbackURLs, value: Self.encodeURLList(dedup))
+            await client.updateCredentials(baseURL: winner.url, token: token)
+            isOnline = true
+            latencyMs = winner.latencyMs
+            lastError = nil
+            return
         }
 
         isOnline = false
@@ -204,12 +223,24 @@ final class ConnectionManager: ObservableObject {
         }
     }
 
+    nonisolated static func candidateURLs(baseURL: String, fallbackURLs: [String], hostName: String) -> [String] {
+        CompanionNetworkHelpers.candidateURLs(baseURL: baseURL, fallbackURLs: fallbackURLs, hostName: hostName)
+    }
+
+    nonisolated static func derivedBonjourURL(hostName: String, referenceURL: String) -> String? {
+        let port = URLComponents(string: CompanionNetworkHelpers.normalizedBaseURL(referenceURL))?.port ?? 8742
+        return CompanionNetworkHelpers.bonjourURL(hostName: hostName, port: port)
+    }
+
     nonisolated static func loadStoredCredentials() -> (baseURL: String, fallbackURLs: [String], token: String)? {
         guard let url = KeychainStore.load(key: Keys.baseURL), !url.isEmpty,
               let token = KeychainStore.load(key: Keys.token), !token.isEmpty else {
             return nil
         }
-        let fallbacks = decodeURLList(KeychainStore.load(key: Keys.fallbackURLs))
+        let savedFallbacks = decodeURLList(KeychainStore.load(key: Keys.fallbackURLs))
+        let hostName = KeychainStore.load(key: Keys.hostName) ?? ""
+        let allCandidates = candidateURLs(baseURL: url, fallbackURLs: savedFallbacks, hostName: hostName)
+        let fallbacks = allCandidates.filter { $0 != CompanionNetworkHelpers.normalizedBaseURL(url) }
         return (baseURL: url, fallbackURLs: fallbacks, token: token)
     }
 
