@@ -29,6 +29,7 @@ final class CompanionServer: @unchecked Sendable {
     private let auth: CompanionAuth
     private let phoneNodeHub: PhoneNodeHub
     private let liveBrowser = LiveBrowserController()
+    private let ultraMedia = UltraMediaCoordinator()
     private weak var store: DeckStore?
     private let queue = DispatchQueue(label: "ai.hermes.deck.companion", qos: .userInitiated, attributes: .concurrent)
     private let monitorQueue = DispatchQueue(label: "ai.hermes.deck.companion.netmon", qos: .utility)
@@ -184,6 +185,9 @@ final class CompanionServer: @unchecked Sendable {
 
     func stop(stopMonitor: Bool = true) {
         phoneNodeHub.disconnectAll()
+        let capturedStore = self.store
+        let coordinator = self.ultraMedia
+        Task { await coordinator.restoreGlimmerIfPaused(store: capturedStore) }
         stateLock.lock()
         let toCancel = listeners
         let monitor = stopMonitor ? pathMonitor : nil
@@ -407,7 +411,7 @@ final class CompanionServer: @unchecked Sendable {
             let payload: [String: Any] = [
                 "ok": true,
                 "hostName": CompanionAuth.hostDisplayName(),
-                "version": "3.1.0",
+                "version": "3.2.0",
             ]
             sendJSONObject(conn: conn, status: 200, object: payload, release: release)
             return
@@ -802,27 +806,41 @@ final class CompanionServer: @unchecked Sendable {
             let status = await liveBrowser.perform(action: body.action)
             sendEncodable(conn: conn, status: 200, value: status, release: release)
 
-        // MARK: Voice TTS (edge-tts Vivienne with offline macOS say fallback)
+        // MARK: Voice TTS (Local Neural Kokoro / Qwen3-TTS warm daemon with offline macOS say fallback)
         case ("POST", "/api/voice/tts"):
             guard let body = try? decoder.decode(VoiceTTSRequest.self, from: req.body),
                   !body.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 sendJSON(conn: conn, status: 400, message: "Empty TTS text", release: release)
                 return
             }
-            guard let audio = await Self.synthesizeSpeechLocal(text: body.text, voice: body.voice) else {
+            guard let audio = await Self.synthesizeSpeechLocal(text: body.text, voice: body.voice, engine: body.engine, speed: body.speed) else {
                 sendJSON(conn: conn, status: 500, message: "TTS generation failed", release: release)
                 return
             }
             sendRawResponse(conn: conn, status: 200, contentType: audio.contentType, body: audio.data, release: release)
+
+        // MARK: Fast Direct Voice Chat (zero-buffering SSE straight to splash-m5, no thinking overhead)
+        case ("POST", "/api/voice/chat"):
+            guard let body = try? decoder.decode(VoiceChatRequest.self, from: req.body),
+                  !body.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                sendJSON(conn: conn, status: 400, message: "Empty voice message", release: release)
+                return
+            }
+            await streamDirectVoiceChat(body, store: store, conn: conn, release: release)
 
         // MARK: Coaching (Santé / Budget / Wishlist)
         case ("GET", "/api/coaching/summary"):
             let summary = await MainActor.run { Self.buildCoachingSummary(brainDB: store.brainDB) }
             sendEncodable(conn: conn, status: 200, value: summary, release: release)
 
-        // MARK: Local Media Studio
+        // MARK: Local Media Studio (Fast + Edit + Uncensored Ultra Auto-Swap)
         case ("GET", "/api/media/status"):
-            sendEncodable(conn: conn, status: 200, value: Self.detectMediaStatus(), release: release)
+            let (paused, graceRem) = await ultraMedia.statusSnapshot()
+            sendEncodable(conn: conn, status: 200, value: Self.detectMediaStatus(glimmerPaused: paused, graceRemaining: graceRem), release: release)
+
+        case ("POST", "/api/media/restore-llm"):
+            let resp = await ultraMedia.restoreGlimmerNow(store: store)
+            sendEncodable(conn: conn, status: resp.ok ? 200 : 500, value: resp, release: release)
 
         case ("POST", "/api/media/generate"):
             guard let body = try? decoder.decode(MediaGenerateRequest.self, from: req.body),
@@ -830,8 +848,13 @@ final class CompanionServer: @unchecked Sendable {
                 sendJSON(conn: conn, status: 400, message: "Invalid media prompt", release: release)
                 return
             }
-            let resp = await Self.generateMediaLocal(body)
-            sendEncodable(conn: conn, status: resp.ok ? 201 : 501, value: resp, release: release)
+            let resp: MediaGenerateResponse
+            if body.tier == "ultra" {
+                resp = await ultraMedia.runUltra(request: body, store: store)
+            } else {
+                resp = await Self.generateMediaLocal(body)
+            }
+            sendEncodable(conn: conn, status: resp.ok ? 201 : 500, value: resp, release: release)
 
         case ("POST", "/api/health/sync"):
             guard let body = try? decoder.decode(HealthSyncRequest.self, from: req.body) else {
@@ -1409,35 +1432,163 @@ final class CompanionServer: @unchecked Sendable {
         }
     }
 
-    static func synthesizeSpeechLocal(text rawText: String, voice: String?) async -> (data: Data, contentType: String)? {
-        let cleaned = String(rawText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(900))
-        guard !cleaned.isEmpty else { return nil }
-        let selectedVoice = (voice?.isEmpty == false) ? voice! : "fr-FR-VivienneMultilingualNeural"
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let edgeBin = "\(home)/Library/Python/3.9/bin/edge-tts"
+    private func streamDirectVoiceChat(
+        _ req: VoiceChatRequest,
+        store: DeckStore,
+        conn: NWConnection,
+        release: @escaping @Sendable () -> Void
+    ) async {
+        let modelName = await MainActor.run {
+            let m = store.activeModelName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return m.isEmpty ? "muse-glimmer-1.5-30b-abliterated-int4" : m
+        }
+        let splashURLStr = await MainActor.run { store.config.resolvedSplashURL }
+        let brainHits: [String] = req.useBrainContext
+            ? await MainActor.run {
+                store.brainDB.search(query: req.text, kind: nil, limit: 3)
+                    .map { "- \($0.subject): \(String($0.content.prefix(160)))" }
+            }
+            : []
 
+        var systemPrompt = """
+        Tu es Hermes, l'assistant vocal personnel sur MacBook Pro. Réponds en français naturel, chaleureux et ultra-concis (2 à 3 phrases courtes maximum). N'utilise JAMAIS de Markdown, ni listes à puces, ni astérisques, ni liens, ni code.
+        """
+        if !brainHits.isEmpty {
+            systemPrompt += "\nContexte utile :\n" + brainHits.joined(separator: "\n")
+        }
+
+        var messages: [[String: String]] = [["role": "system", "content": systemPrompt]]
+        for turn in req.history.suffix(6) {
+            let r = (turn.role == "assistant") ? "assistant" : "user"
+            messages.append(["role": r, "content": String(turn.content.prefix(600))])
+        }
+        messages.append(["role": "user", "content": req.text])
+
+        let base = CompanionNetworkHelpers.normalizedBaseURL(splashURLStr.isEmpty ? "http://127.0.0.1:8000" : splashURLStr)
+        guard let url = URL(string: "\(base)/v1/chat/completions") else {
+            sendJSON(conn: conn, status: 500, message: "Invalid LLM URL", release: release)
+            return
+        }
+
+        let bodyObj: [String: Any] = [
+            "model": modelName,
+            "messages": messages,
+            "stream": true,
+            "max_tokens": 260,
+            "temperature": 0.65,
+            "reasoning_effort": "none",
+            "chat_template_kwargs": ["enable_thinking": false],
+        ]
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: bodyObj) else {
+            sendJSON(conn: conn, status: 500, message: "Encoding error", release: release)
+            return
+        }
+
+        var upstream = URLRequest(url: url)
+        upstream.httpMethod = "POST"
+        upstream.timeoutInterval = 45
+        upstream.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        upstream.httpBody = bodyData
+
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+        conn.send(content: Data(head.utf8), completion: .contentProcessed { _ in })
+
+        func sendEvent(_ dict: [String: Any]) {
+            guard let d = try? JSONSerialization.data(withJSONObject: dict),
+                  let s = String(data: d, encoding: .utf8) else { return }
+            conn.send(content: Data("data: \(s)\n\n".utf8), completion: .contentProcessed { _ in })
+        }
+
+        do {
+            let (bytes, resp) = try await proxySession.bytes(for: upstream)
+            if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
+                sendEvent(["error": "Modèle indisponible (HTTP \(http.statusCode))"])
+                conn.send(content: Data(), contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
+                    conn.cancel(); release()
+                })
+                return
+            }
+
+            var inThink = false
+            for try await line in bytes.lines {
+                guard line.hasPrefix("data:") else { continue }
+                let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                if payload == "[DONE]" { break }
+                guard let data = payload.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let choices = obj["choices"] as? [[String: Any]],
+                      let deltaObj = choices.first?["delta"] as? [String: Any],
+                      var text = deltaObj["content"] as? String, !text.isEmpty else { continue }
+
+                // Stateful <think>...</think> strip across streamed chunks
+                if text.contains("<think>") {
+                    inThink = true
+                    if let r = text.range(of: "<think>") {
+                        let before = String(text[..<r.lowerBound])
+                        if !before.isEmpty { sendEvent(["delta": before]) }
+                    }
+                    if let end = text.range(of: "</think>") {
+                        inThink = false
+                        text = String(text[end.upperBound...])
+                    } else {
+                        continue
+                    }
+                } else if inThink {
+                    if let end = text.range(of: "</think>") {
+                        inThink = false
+                        text = String(text[end.upperBound...])
+                    } else {
+                        continue
+                    }
+                }
+                if !text.isEmpty {
+                    sendEvent(["delta": text])
+                }
+            }
+            sendEvent(["done": true])
+        } catch {
+            sendEvent(["error": error.localizedDescription])
+        }
+        conn.send(content: Data(), contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
+            conn.cancel(); release()
+        })
+    }
+
+    static func synthesizeSpeechLocal(
+        text rawText: String,
+        voice: String?,
+        engine: String? = nil,
+        speed: Double? = nil
+    ) async -> (data: Data, contentType: String)? {
+        let cleaned = String(VoiceTextCleaner.cleanForSpeech(rawText).prefix(900))
+        guard !cleaned.isEmpty else { return nil }
+
+        // 1. Local warm neural TTS daemon (Kokoro-82M / Qwen3-TTS MLX on 127.0.0.1:8744)
+        if let daemonURL = URL(string: "http://127.0.0.1:8744/tts") {
+            let payload: [String: Any] = [
+                "text": cleaned,
+                "engine": (engine?.isEmpty == false) ? engine! : "kokoro",
+                "voice": (voice?.isEmpty == false) ? voice! : "ff_siwis",
+                "speed": min(1.35, max(0.75, speed ?? 1.05)),
+            ]
+            if let bodyData = try? JSONSerialization.data(withJSONObject: payload) {
+                var req = URLRequest(url: daemonURL)
+                req.httpMethod = "POST"
+                req.timeoutInterval = 20
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.httpBody = bodyData
+                if let (data, resp) = try? await URLSession.shared.data(for: req),
+                   let http = resp as? HTTPURLResponse, http.statusCode == 200, data.count > 256 {
+                    let ct = http.value(forHTTPHeaderField: "Content-Type") ?? "audio/wav"
+                    return (data, ct)
+                }
+            }
+        }
+
+        // 2. Last-resort 100% offline macOS fallback (`say` -> `afconvert` M4A)
         return await Task.detached(priority: .userInitiated) { () -> (Data, String)? in
             let tmpDir = FileManager.default.temporaryDirectory
             let stamp = UUID().uuidString
-
-            // 1. High-quality natural French voice via edge-tts
-            if FileManager.default.isExecutableFile(atPath: edgeBin) {
-                let mp3 = tmpDir.appendingPathComponent("hd_tts_\(stamp).mp3")
-                defer { try? FileManager.default.removeItem(at: mp3) }
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: edgeBin)
-                proc.arguments = ["--voice", selectedVoice, "--text", cleaned, "--write-media", mp3.path]
-                proc.standardOutput = FileHandle.nullDevice
-                proc.standardError = FileHandle.nullDevice
-                if (try? proc.run()) != nil {
-                    proc.waitUntilExit()
-                    if proc.terminationStatus == 0, let d = try? Data(contentsOf: mp3), d.count > 256 {
-                        return (d, "audio/mpeg")
-                    }
-                }
-            }
-
-            // 2. 100% offline macOS fallback (`say` -> `afconvert` M4A)
             let aiff = tmpDir.appendingPathComponent("hd_tts_\(stamp).aiff")
             let m4a = tmpDir.appendingPathComponent("hd_tts_\(stamp).m4a")
             defer {
@@ -1521,19 +1672,31 @@ final class CompanionServer: @unchecked Sendable {
         return candidates.first { fm.isExecutableFile(atPath: $0) }
     }
 
-    static func detectMediaStatus() -> MediaStatusDTO {
-        if findExecutable(named: "mflux-generate-z-image-turbo") != nil {
+    static func detectMediaStatus(glimmerPaused: Bool = false, graceRemaining: Int = 0) -> MediaStatusDTO {
+        let fastOK = findExecutable(named: "mflux-generate-z-image-turbo") != nil
+        let ultraOK = UltraMediaCoordinator.isUltraAvailable()
+        if fastOK {
             return MediaStatusDTO(
                 available: true,
                 backend: "mflux-z-image-turbo",
-                detail: "Z-Image-Turbo Q4 (non censuré · MLX M5 Pro)"
+                detail: "Z-Image-Turbo Q4 (libre · ~5 s)",
+                ultraAvailable: ultraOK,
+                ultraModel: ultraOK ? "Qwen-Image-2.1 Turbo 8-bit (libre)" : "",
+                editAvailable: fastOK || ultraOK,
+                glimmerPaused: glimmerPaused,
+                graceSecondsRemaining: graceRemaining
             )
         }
         if findExecutable(named: "mflux-generate") != nil {
             return MediaStatusDTO(
                 available: true,
                 backend: "mflux",
-                detail: "MLX Flux prêt sur M5 Pro"
+                detail: "MLX Flux prêt sur M5 Pro",
+                ultraAvailable: ultraOK,
+                ultraModel: ultraOK ? "Qwen-Image-2.1 Turbo 8-bit (libre)" : "",
+                editAvailable: ultraOK,
+                glimmerPaused: glimmerPaused,
+                graceSecondsRemaining: graceRemaining
             )
         }
         return MediaStatusDTO(
@@ -1550,14 +1713,22 @@ final class CompanionServer: @unchecked Sendable {
         }
         let dir = artifactsDirectory()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let filename = "muse_\(Int(Date().timeIntervalSince1970)).png"
+        let isEdit = (req.mode == "edit") && (req.inputImageBase64?.isEmpty == false)
+        let filename = isEdit ? "muse_edit_\(Int(Date().timeIntervalSince1970)).png" : "muse_\(Int(Date().timeIntervalSince1970)).png"
         let outURL = dir.appendingPathComponent(filename)
 
         let safeWidth = max(256, min(1024, (req.width / 16) * 16))
         let safeHeight = max(256, min(1024, (req.height / 16) * 16))
 
+        var tmpInputURL: URL?
+        defer {
+            if let tmpInputURL {
+                try? FileManager.default.removeItem(at: tmpInputURL)
+            }
+        }
+
         let exePath: String?
-        let args: [String]
+        var args: [String]
         if st.backend == "mflux-z-image-turbo" {
             exePath = findExecutable(named: "mflux-generate-z-image-turbo")
             args = [
@@ -1581,6 +1752,27 @@ final class CompanionServer: @unchecked Sendable {
             ]
         }
 
+        if isEdit, let rawB64 = req.inputImageBase64 {
+            let cleanB64: String
+            if let comma = rawB64.firstIndex(of: ","), rawB64.hasPrefix("data:") {
+                cleanB64 = String(rawB64[rawB64.index(after: comma)...])
+            } else {
+                cleanB64 = rawB64
+            }
+            guard let imgData = Data(base64Encoded: cleanB64, options: .ignoreUnknownCharacters) else {
+                return MediaGenerateResponse(ok: false, artifact: nil, message: "Image source invalide.")
+            }
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("hd_fast_in_\(UUID().uuidString).png")
+            do {
+                try imgData.write(to: tmp, options: .atomic)
+                tmpInputURL = tmp
+                let strength = min(0.92, max(0.20, req.imageStrength ?? 0.60))
+                args.append(contentsOf: ["--image-path", tmp.path, "--image-strength", String(format: "%.2f", strength)])
+            } catch {
+                return MediaGenerateResponse(ok: false, artifact: nil, message: "Écriture image source échouée.")
+            }
+        }
+
         guard let binary = exePath else {
             return MediaGenerateResponse(ok: false, artifact: nil, message: "Exécutable introuvable (\(st.backend))")
         }
@@ -1590,11 +1782,14 @@ final class CompanionServer: @unchecked Sendable {
             let errPipe = Pipe()
             p.executableURL = URL(fileURLWithPath: binary)
             p.arguments = args
+            var env = ProcessInfo.processInfo.environment
+            env["TQDM_DISABLE"] = "1"
+            p.environment = env
             p.standardOutput = FileHandle.nullDevice
             p.standardError = errPipe
             guard (try? p.run()) != nil else { return (false, "Lancement impossible") }
-            p.waitUntilExit()
             let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
             let errStr = String(decoding: errData, as: UTF8.self)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let success = p.terminationStatus == 0 && FileManager.default.fileExists(atPath: outURL.path)
@@ -1603,7 +1798,8 @@ final class CompanionServer: @unchecked Sendable {
 
         if ok, let size = (try? FileManager.default.attributesOfItem(atPath: outURL.path)[.size]) as? Int {
             let art = ArtifactDTO(name: filename, sizeBytes: size, mimeType: "image/png", modifiedAt: Date(), urlPath: "/api/artifacts/file/\(filename)")
-            return MediaGenerateResponse(ok: true, artifact: art, message: "Image générée (\(safeWidth)×\(safeHeight))")
+            let label = isEdit ? "Photo retouchée" : "Image générée"
+            return MediaGenerateResponse(ok: true, artifact: art, message: "\(label) (\(safeWidth)×\(safeHeight))")
         }
         let detail = errText.isEmpty ? "Échec génération locale (\(st.backend))" : "Erreur \(st.backend) : \(errText)"
         return MediaGenerateResponse(ok: false, artifact: nil, message: detail)

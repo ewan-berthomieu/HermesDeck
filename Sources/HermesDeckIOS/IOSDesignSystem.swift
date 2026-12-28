@@ -1,14 +1,16 @@
+import HermesDeckCore
 import SwiftUI
 import UIKit
 
 // MARK: - HermesDeck iOS Liquid Glass Design System (iOS 17+ with iOS 26+ Liquid Glass)
 
+@MainActor
 enum IOSTheme {
-    static let accent = Color(uiColor: UIColor { tc in
-        tc.userInterfaceStyle == .dark
-            ? UIColor(red: 0.36, green: 0.68, blue: 0.58, alpha: 1.0) // subtle emerald
-            : UIColor(red: 0.16, green: 0.48, blue: 0.39, alpha: 1.0)
-    })
+    static var currentAccent: Color = IOSAccentPreset.sage.color
+    static var currentGlassStyle: GlassStyle = .system
+    static var currentAmbientEnabled: Bool = true
+
+    static var accent: Color { currentAccent }
 
     static let secondaryAccent = Color(uiColor: UIColor { tc in
         tc.userInterfaceStyle == .dark
@@ -40,47 +42,61 @@ enum IOSTheme {
 }
 
 enum IOSHaptics {
-    static func light() {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-    }
-    static func medium() {
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-    }
-    static func success() {
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
-    }
-    static func warning() {
-        UINotificationFeedbackGenerator().notificationOccurred(.warning)
-    }
-    static func error() {
-        UINotificationFeedbackGenerator().notificationOccurred(.error)
-    }
+    static func light() { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+    static func medium() { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
+    static func success() { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+    static func warning() { UINotificationFeedbackGenerator().notificationOccurred(.warning) }
+    static func error() { UINotificationFeedbackGenerator().notificationOccurred(.error) }
 }
 
 struct GlassCardModifier: ViewModifier {
     var cornerRadius: CGFloat = 18
     var tint: Color? = nil
 
+    private var style: GlassStyle { IOSTheme.currentGlassStyle }
+
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         if #available(iOS 26.0, *) {
-            content
-                .glassEffect(
-                    tint.map { .regular.tint($0.opacity(0.18)) } ?? .regular,
-                    in: shape
-                )
+            switch style {
+            case .clear:
+                content
+                    .glassEffect(
+                        tint.map { .clear.tint($0.opacity(0.16)) } ?? .clear,
+                        in: shape
+                    )
+            case .subtle:
+                content
+                    .glassEffect(
+                        tint.map { .regular.tint($0.opacity(0.26)) } ?? .regular.tint(Color.primary.opacity(0.06)),
+                        in: shape
+                    )
+            case .system, .regular:
+                content
+                    .glassEffect(
+                        tint.map { .regular.tint($0.opacity(0.18)) } ?? .regular,
+                        in: shape
+                    )
+            }
         } else {
+            let material: Material = {
+                switch style {
+                case .clear: return .ultraThinMaterial
+                case .subtle: return .regularMaterial
+                case .system, .regular: return .thinMaterial
+                }
+            }()
             content
                 .background {
-                    shape.fill(.ultraThinMaterial)
+                    shape.fill(material)
                         .overlay {
                             if let tint {
-                                shape.fill(tint.opacity(0.08))
+                                shape.fill(tint.opacity(style == .clear ? 0.05 : 0.09))
                             }
                         }
                 }
                 .overlay {
-                    shape.strokeBorder(IOSTheme.surfaceBorder, lineWidth: 0.8)
+                    shape.strokeBorder(IOSTheme.surfaceBorder, lineWidth: style == .subtle ? 1.0 : 0.8)
                 }
         }
     }
@@ -88,18 +104,20 @@ struct GlassCardModifier: ViewModifier {
 
 struct GlassPillModifier: ViewModifier {
     var tint: Color? = nil
+    private var style: GlassStyle { IOSTheme.currentGlassStyle }
 
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
+            let base: Glass = (style == .clear) ? .clear : .regular
             content
                 .glassEffect(
-                    tint.map { .regular.tint($0.opacity(0.22)) } ?? .regular,
+                    tint.map { base.tint($0.opacity(style == .subtle ? 0.30 : 0.22)) } ?? base,
                     in: Capsule()
                 )
         } else {
             content
                 .background {
-                    Capsule().fill(.ultraThinMaterial)
+                    Capsule().fill(style == .subtle ? .regularMaterial : .ultraThinMaterial)
                         .overlay {
                             if let tint { Capsule().fill(tint.opacity(0.14)) }
                         }
@@ -129,24 +147,26 @@ struct IOSAmbientBackdrop: View {
     var body: some View {
         ZStack {
             Color(uiColor: .systemGroupedBackground)
-            RadialGradient(
-                colors: [
-                    IOSTheme.accent.opacity(scheme == .dark ? 0.14 : 0.08),
-                    .clear
-                ],
-                center: .topLeading,
-                startRadius: 20,
-                endRadius: 360
-            )
-            RadialGradient(
-                colors: [
-                    IOSTheme.secondaryAccent.opacity(scheme == .dark ? 0.12 : 0.06),
-                    .clear
-                ],
-                center: .bottomTrailing,
-                startRadius: 20,
-                endRadius: 420
-            )
+            if IOSTheme.currentAmbientEnabled {
+                RadialGradient(
+                    colors: [
+                        IOSTheme.currentAccent.opacity(scheme == .dark ? 0.16 : 0.09),
+                        .clear
+                    ],
+                    center: .topLeading,
+                    startRadius: 20,
+                    endRadius: 360
+                )
+                RadialGradient(
+                    colors: [
+                        IOSTheme.secondaryAccent.opacity(scheme == .dark ? 0.13 : 0.07),
+                        .clear
+                    ],
+                    center: .bottomTrailing,
+                    startRadius: 20,
+                    endRadius: 420
+                )
+            }
         }
         .ignoresSafeArea()
     }

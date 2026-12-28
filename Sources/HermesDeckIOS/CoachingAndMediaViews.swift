@@ -1,4 +1,5 @@
 import HermesDeckCore
+import PhotosUI
 import SwiftUI
 import UIKit
 
@@ -21,7 +22,6 @@ struct CoachingHubSheet: View {
 
                 ScrollView {
                     VStack(spacing: 14) {
-                        // Top 3 KPI strip
                         HStack(spacing: 10) {
                             kpiCard("Activité", value: "\(summary.healthEntries.count)", icon: "figure.walk", color: IOSTheme.statusOK)
                             kpiCard("Factures", value: "\(summary.invoices.count)", icon: "doc.text.fill", color: IOSTheme.secondaryAccent)
@@ -37,7 +37,6 @@ struct CoachingHubSheet: View {
                                 .iosGlassPill(tint: IOSTheme.statusOK)
                         }
 
-                        // Primary CTA straight into Agent chat
                         Button {
                             onAskHermes("Fais-moi un bilan court et concret (bullet points) de mon activité récente, de mes factures/budget et de ma veille wishlist.")
                             dismiss()
@@ -57,7 +56,6 @@ struct CoachingHubSheet: View {
                         }
                         .buttonStyle(.plain)
 
-                        // Santé & Activité card
                         VStack(alignment: .leading, spacing: 10) {
                             sectionHeader("Santé & Activité", icon: "heart.fill", color: IOSTheme.statusOK)
 
@@ -77,13 +75,8 @@ struct CoachingHubSheet: View {
                             } else {
                                 ForEach(summary.healthEntries.prefix(3)) { m in
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(m.subject)
-                                            .font(.caption.weight(.semibold))
-                                            .lineLimit(1)
-                                        Text(m.content)
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(2)
+                                        Text(m.subject).font(.caption.weight(.semibold)).lineLimit(1)
+                                        Text(m.content).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(9)
@@ -113,16 +106,13 @@ struct CoachingHubSheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .iosGlassCard()
 
-                        // Factures récentes card
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
                                 sectionHeader("Factures & Budget", icon: "doc.text.fill", color: IOSTheme.secondaryAccent)
                                 Spacer()
                                 if summary.invoices.count > 4 {
                                     Button(showAllInvoices ? "Réduire" : "Tout voir (\(summary.invoices.count))") {
-                                        withAnimation(.easeInOut(duration: 0.18)) {
-                                            showAllInvoices.toggle()
-                                        }
+                                        withAnimation(.easeInOut(duration: 0.18)) { showAllInvoices.toggle() }
                                     }
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(IOSTheme.secondaryAccent)
@@ -130,9 +120,7 @@ struct CoachingHubSheet: View {
                             }
 
                             if summary.invoices.isEmpty && summary.budgetNotes.isEmpty {
-                                Text("Aucune facture récente trouvée.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                Text("Aucune facture récente trouvée.").font(.caption).foregroundStyle(.secondary)
                             } else {
                                 let visible = showAllInvoices ? summary.invoices : Array(summary.invoices.prefix(4))
                                 ForEach(visible, id: \.self) { file in
@@ -144,14 +132,10 @@ struct CoachingHubSheet: View {
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 4)
                                             .background(IOSTheme.secondaryAccent.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                        Text(fmt.title)
-                                            .font(.caption.weight(.medium))
-                                            .lineLimit(1)
+                                        Text(fmt.title).font(.caption.weight(.medium)).lineLimit(1)
                                         Spacer()
                                         if !fmt.dateLabel.isEmpty {
-                                            Text(fmt.dateLabel)
-                                                .font(.caption2.monospacedDigit())
-                                                .foregroundStyle(.secondary)
+                                            Text(fmt.dateLabel).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                                         }
                                     }
                                 }
@@ -161,21 +145,16 @@ struct CoachingHubSheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .iosGlassCard()
 
-                        // Wishlist & Bons Plans card
                         VStack(alignment: .leading, spacing: 10) {
                             sectionHeader("Wishlist & Veille", icon: "tag.fill", color: .pink)
 
                             if summary.wishlistItems.isEmpty && summary.wishlistAlerts.isEmpty {
-                                Text("Aucun produit surveillé actuellement.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                Text("Aucun produit surveillé actuellement.").font(.caption).foregroundStyle(.secondary)
                             } else {
                                 ForEach(summary.wishlistItems.prefix(6), id: \.self) { item in
                                     let parsed = Humanizer.formatWishlistEntry(item)
                                     VStack(alignment: .leading, spacing: 4) {
-                                        Text(parsed.title)
-                                            .font(.subheadline.weight(.semibold))
-                                            .lineLimit(2)
+                                        Text(parsed.title).font(.subheadline.weight(.semibold)).lineLimit(2)
                                         Text(parsed.status)
                                             .font(.caption2.weight(.semibold))
                                             .foregroundStyle(.pink)
@@ -217,14 +196,9 @@ struct CoachingHubSheet: View {
 
     private func kpiCard(_ label: String, value: String, icon: String, color: Color) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Image(systemName: icon)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(color)
-            Text(value)
-                .font(.title2.weight(.bold).monospacedDigit())
-            Text(label)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+            Image(systemName: icon).font(.caption.weight(.semibold)).foregroundStyle(color)
+            Text(value).font(.title2.weight(.bold).monospacedDigit())
+            Text(label).font(.caption2).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
@@ -232,9 +206,7 @@ struct CoachingHubSheet: View {
     }
 
     private func sectionHeader(_ title: String, icon: String, color: Color) -> some View {
-        Label(title, systemImage: icon)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(color)
+        Label(title, systemImage: icon).font(.subheadline.weight(.semibold)).foregroundStyle(color)
     }
 
     private func load() async {
@@ -247,7 +219,7 @@ struct CoachingHubSheet: View {
     }
 }
 
-// MARK: - Local Media Studio (Z-Image-Turbo Q4, non censuré, MLX M5 Pro)
+// MARK: - Studio Média (Créer + Retoucher + Mode Ultra Libre Auto-Swap)
 
 struct MediaStudioSheet: View {
     @ObservedObject var connection: ConnectionManager
@@ -255,20 +227,35 @@ struct MediaStudioSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var status = MediaStatusDTO()
+    @State private var mode = "generate" // "generate" | "edit"
+    @State private var tier = "fast"     // "fast" | "ultra"
     @State private var prompt = ""
     @State private var selectedRatio = "square"
-    @State private var selectedSteps = 8
+    @State private var selectedSteps = 6
+    @State private var editStrength: Double = 0.60
+    @State private var sourceImage: UIImage?
+    @State private var showPhotoPicker = false
+    @State private var showCamera = false
+    @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var generating = false
+    @State private var restoringLLM = false
     @State private var generatedImage: UIImage?
     @State private var message: String?
     @State private var savedToPhotos = false
     @FocusState private var isPromptFocused: Bool
 
-    private let styles = [
+    private let createStyles = [
         ("Photoréaliste", "photorealistic, ultra detailed, natural lighting"),
         ("Cinématique", "cinematic film still, moody lighting, 35mm"),
         ("Minimaliste", "minimalist aesthetic, clean composition, studio"),
         ("Illustration", "digital illustration, crisp lines, vibrant colors"),
+    ]
+
+    private let editChips = [
+        "Enlève l'arrière-plan",
+        "Lumière coucher de soleil",
+        "Style cinéma de nuit",
+        "Améliore la netteté",
     ]
 
     private var dimensions: (Int, Int) {
@@ -280,128 +267,62 @@ struct MediaStudioSheet: View {
         }
     }
 
+    private var canRun: Bool {
+        let hasPrompt = !prompt.trimmingCharacters(in: .whitespaces).isEmpty
+        let hasEngine = (tier == "ultra") ? status.ultraAvailable : status.available
+        let hasSource = (mode == "generate") || (sourceImage != nil)
+        return hasEngine && hasPrompt && hasSource && !generating
+    }
+
+    private var tierLabelUltra: String {
+        status.ultraAvailable ? "Ultra Libre" : "Ultra (indispo)"
+    }
+
     var body: some View {
         NavigationStack {
             ZStack {
                 IOSAmbientBackdrop()
 
                 ScrollView {
-                    VStack(spacing: 14) {
-                        // Engine badge
-                        HStack(spacing: 10) {
-                            Image(systemName: status.available ? "bolt.circle.fill" : "info.circle.fill")
-                                .font(.title3)
-                                .foregroundStyle(status.available ? IOSTheme.statusOK : IOSTheme.statusWarn)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(status.available ? "Moteur local actif" : "Moteur en attente")
-                                    .font(.subheadline.weight(.semibold))
-                                Text(status.detail)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if status.available {
-                                Text("Local")
-                                    .font(.caption2.weight(.bold))
-                                    .foregroundStyle(IOSTheme.statusOK)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .iosGlassPill(tint: IOSTheme.statusOK)
-                            }
+                    VStack(spacing: 13) {
+                        Picker("Mode", selection: $mode) {
+                            Text("Créer").tag("generate")
+                            Text("Retoucher").tag("edit")
                         }
-                        .padding(12)
-                        .iosGlassCard(cornerRadius: 16)
+                        .pickerStyle(.segmented)
 
-                        // Prompt card
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                Text("Description")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                if isPromptFocused {
-                                    Button {
-                                        isPromptFocused = false
-                                    } label: {
-                                        Image(systemName: "keyboard.chevron.compact.down")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-
-                            TextField("Décris librement l'image à créer…", text: $prompt, axis: .vertical)
-                                .focused($isPromptFocused)
-                                .lineLimit(3...6)
-                                .textFieldStyle(.plain)
-                                .font(.body)
-
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 7) {
-                                    ForEach(styles, id: \.0) { label, suffix in
-                                        Button {
-                                            if prompt.trimmingCharacters(in: .whitespaces).isEmpty {
-                                                prompt = suffix
-                                            } else if !prompt.lowercased().contains(label.lowercased()) {
-                                                prompt += ", \(suffix)"
-                                            }
-                                            IOSHaptics.light()
-                                        } label: {
-                                            Text(label)
-                                                .font(.caption2.weight(.semibold))
-                                                .padding(.horizontal, 10)
-                                                .padding(.vertical, 5)
-                                                .iosGlassPill(tint: IOSTheme.gpuColor)
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-                            }
+                        Picker("Puissance", selection: $tier) {
+                            Text("Rapide (5 s)").tag("fast")
+                            Text(tierLabelUltra).tag("ultra")
                         }
-                        .padding(14)
-                        .iosGlassCard(cornerRadius: 18)
-
-                        // Format & steps controls
-                        VStack(spacing: 10) {
-                            Picker("Format", selection: $selectedRatio) {
-                                Text("Carré").tag("square")
-                                Text("Portrait").tag("portrait")
-                                Text("Paysage").tag("landscape")
-                                Text("Rapide").tag("fast")
-                            }
-                            .pickerStyle(.segmented)
-
-                            Picker("Qualité", selection: $selectedSteps) {
-                                Text("Express (6)").tag(6)
-                                Text("Équilibré (8)").tag(8)
-                                Text("Fin (12)").tag(12)
-                            }
-                            .pickerStyle(.segmented)
+                        .pickerStyle(.segmented)
+                        .onChange(of: tier) { _, val in
+                            selectedSteps = (val == "ultra") ? 8 : 6
                         }
-                        .padding(12)
-                        .iosGlassCard(cornerRadius: 16)
 
-                        Button {
-                            isPromptFocused = false
-                            Task { await generate() }
-                        } label: {
-                            HStack(spacing: 8) {
-                                if generating {
-                                    ProgressView().tint(.white)
-                                } else {
-                                    Image(systemName: "wand.and.stars")
-                                }
-                                Text(generating ? "Création sur M5 Pro…" : "Générer l'image")
-                                    .font(.subheadline.weight(.semibold))
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 13)
-                            .foregroundStyle(.white)
-                            .background(status.available ? IOSTheme.gpuColor : Color.secondary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        if status.glimmerPaused {
+                            glimmerPausedBanner
+                        } else if tier == "ultra" {
+                            ultraInfoBanner
                         }
-                        .buttonStyle(.plain)
-                        .disabled(!status.available || generating || prompt.trimmingCharacters(in: .whitespaces).isEmpty)
+
+                        if mode == "edit" {
+                            sourceImageCard
+                        }
+
+                        promptCard
+
+                        Picker("Format", selection: $selectedRatio) {
+                            Text("Carré").tag("square")
+                            Text("Portrait").tag("portrait")
+                            Text("Paysage").tag("landscape")
+                            Text("Rapide").tag("fast")
+                        }
+                        .pickerStyle(.segmented)
+                        .padding(10)
+                        .iosGlassCard(cornerRadius: 14)
+
+                        generateActionButton
 
                         if let message {
                             Text(message)
@@ -411,52 +332,7 @@ struct MediaStudioSheet: View {
                         }
 
                         if let generatedImage {
-                            VStack(spacing: 12) {
-                                Image(uiImage: generatedImage)
-                                    .resizable()
-                                    .scaledToFit()
-                                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-
-                                HStack(spacing: 8) {
-                                    Button {
-                                        UIImageWriteToSavedPhotosAlbum(generatedImage, nil, nil, nil)
-                                        savedToPhotos = true
-                                        IOSHaptics.success()
-                                    } label: {
-                                        Label(savedToPhotos ? "Enregistré" : "Photos", systemImage: savedToPhotos ? "checkmark" : "square.and.arrow.down")
-                                            .font(.caption.weight(.semibold))
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 9)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .iosGlassPill(tint: IOSTheme.statusOK)
-
-                                    ShareLink(item: Image(uiImage: generatedImage), preview: SharePreview("Image HermesDeck", image: Image(uiImage: generatedImage))) {
-                                        Label("Partager", systemImage: "square.and.arrow.up")
-                                            .font(.caption.weight(.semibold))
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 9)
-                                    }
-                                    .iosGlassPill(tint: IOSTheme.secondaryAccent)
-
-                                    if let onAttachImage {
-                                        Button {
-                                            onAttachImage(generatedImage)
-                                            dismiss()
-                                        } label: {
-                                            Label("Chat", systemImage: "paperplane.fill")
-                                                .font(.caption.weight(.semibold))
-                                                .foregroundStyle(.white)
-                                                .frame(maxWidth: .infinity)
-                                                .padding(.vertical, 9)
-                                                .background(IOSTheme.accent, in: Capsule())
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-                            }
-                            .padding(12)
-                            .iosGlassCard(cornerRadius: 18)
+                            resultCard(generatedImage)
                         }
                     }
                     .padding(16)
@@ -469,12 +345,341 @@ struct MediaStudioSheet: View {
                     Button("Fermer") { dismiss() }
                 }
             }
+            .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItem, matching: .images)
+            .onChange(of: selectedPhotoItem) { _, item in
+                guard let item else { return }
+                Task {
+                    if let data = try? await item.loadTransferable(type: Data.self),
+                       let img = UIImage(data: data) {
+                        sourceImage = img
+                    }
+                    selectedPhotoItem = nil
+                }
+            }
+            .sheet(isPresented: $showCamera) {
+                ImageCameraPicker { img in
+                    sourceImage = img
+                }
+                .ignoresSafeArea()
+            }
             .task {
-                if let st = try? await connection.client?.fetchMediaStatus() {
-                    status = st
+                await refreshStatus()
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(4))
+                    if status.glimmerPaused {
+                        await refreshStatus()
+                    }
                 }
             }
         }
+    }
+
+    private var glimmerPausedBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "pause.circle.fill")
+                .foregroundStyle(IOSTheme.statusWarn)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Muse Glimmer en pause")
+                    .font(.caption.weight(.semibold))
+                Text("Reprise auto dans \(status.graceSecondsRemaining) s")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button {
+                Task { await restoreGlimmer() }
+            } label: {
+                if restoringLLM {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text("Relancer")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(IOSTheme.statusWarn)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .iosGlassPill(tint: IOSTheme.statusWarn)
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(restoringLLM)
+        }
+        .padding(11)
+        .iosGlassCard(cornerRadius: 14, tint: IOSTheme.statusWarn)
+    }
+
+    private var ultraInfoBanner: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "flame.fill").foregroundStyle(IOSTheme.gpuColor)
+            Text(status.ultraAvailable
+                 ? "Qwen-Image-2.1 8-bit libre · décharge puis relance Glimmer automatiquement"
+                 : "Modèle Ultra non encore téléchargé sur le Mac.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Spacer()
+        }
+        .padding(10)
+        .iosGlassCard(cornerRadius: 14, tint: IOSTheme.gpuColor)
+    }
+
+    private var sourceImageCard: some View {
+        VStack(spacing: 10) {
+            if let src = sourceImage {
+                ZStack(alignment: .topTrailing) {
+                    Image(uiImage: src)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxHeight: 200)
+                        .frame(maxWidth: .infinity)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    Button {
+                        sourceImage = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(.white)
+                            .shadow(radius: 4)
+                            .padding(8)
+                    }
+                }
+            } else {
+                VStack(spacing: 8) {
+                    Image(systemName: "photo.badge.plus")
+                        .font(.largeTitle)
+                        .foregroundStyle(IOSTheme.accent.opacity(0.75))
+                    Text("Choisis une photo à retoucher")
+                        .font(.caption.weight(.semibold))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 20)
+            }
+
+            HStack(spacing: 8) {
+                Button { showPhotoPicker = true } label: {
+                    Label("Photos", systemImage: "photo")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.plain)
+                .iosGlassPill(tint: IOSTheme.secondaryAccent)
+
+                Button { showCamera = true } label: {
+                    Label("Caméra", systemImage: "camera")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.plain)
+                .iosGlassPill(tint: IOSTheme.accent)
+            }
+
+            if tier == "fast" {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Intensité de transformation")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(Int(editStrength * 100))%")
+                            .font(.caption2.monospacedDigit().weight(.bold))
+                    }
+                    Slider(value: $editStrength, in: 0.25...0.90, step: 0.05)
+                        .tint(IOSTheme.accent)
+                }
+            }
+        }
+        .padding(12)
+        .iosGlassCard(cornerRadius: 16)
+    }
+
+    private var promptCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(mode == "edit" ? "Que veux-tu modifier ?" : "Description")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if isPromptFocused {
+                    Button {
+                        isPromptFocused = false
+                    } label: {
+                        Image(systemName: "keyboard.chevron.compact.down")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            TextField(
+                mode == "edit"
+                    ? "Ex : enlève la personne derrière, lumière dorée…"
+                    : "Décris librement l'image à créer…",
+                text: $prompt,
+                axis: .vertical
+            )
+            .focused($isPromptFocused)
+            .lineLimit(3...6)
+            .textFieldStyle(.plain)
+            .font(.body)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 7) {
+                    if mode == "edit" {
+                        ForEach(editChips, id: \.self) { chip in
+                            Button {
+                                prompt = chip
+                                IOSHaptics.light()
+                            } label: {
+                                Text(chip)
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .iosGlassPill(tint: IOSTheme.gpuColor)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    } else {
+                        ForEach(createStyles, id: \.0) { label, suffix in
+                            Button {
+                                if prompt.trimmingCharacters(in: .whitespaces).isEmpty {
+                                    prompt = suffix
+                                } else if !prompt.lowercased().contains(label.lowercased()) {
+                                    prompt += ", \(suffix)"
+                                }
+                                IOSHaptics.light()
+                            } label: {
+                                Text(label)
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .iosGlassPill(tint: IOSTheme.gpuColor)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .iosGlassCard(cornerRadius: 18)
+    }
+
+    private var generateActionButton: some View {
+        let tintColor = canRun ? (tier == "ultra" ? IOSTheme.gpuColor : IOSTheme.accent) : Color.secondary.opacity(0.6)
+        let title = generating
+            ? (tier == "ultra" ? "Mode Ultra sur M5 Pro…" : "Création sur M5 Pro…")
+            : (mode == "edit" ? "Retoucher la photo" : "Générer l'image")
+        return Button {
+            isPromptFocused = false
+            Task { await generate() }
+        } label: {
+            HStack(spacing: 8) {
+                if generating {
+                    ProgressView().tint(.white)
+                } else {
+                    Image(systemName: mode == "edit" ? "slider.horizontal.below.rectangle" : "wand.and.stars")
+                }
+                Text(title).font(.subheadline.weight(.semibold))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 13)
+            .foregroundStyle(.white)
+            .background(tintColor, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(!canRun)
+    }
+
+    private func resultCard(_ image: UIImage) -> some View {
+        VStack(spacing: 10) {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+            HStack(spacing: 7) {
+                Button {
+                    UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil)
+                    savedToPhotos = true
+                    IOSHaptics.success()
+                } label: {
+                    Label(savedToPhotos ? "OK" : "Photos", systemImage: savedToPhotos ? "checkmark" : "square.and.arrow.down")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.plain)
+                .iosGlassPill(tint: IOSTheme.statusOK)
+
+                Button {
+                    sourceImage = image
+                    mode = "edit"
+                    IOSHaptics.light()
+                } label: {
+                    Label("Retoucher", systemImage: "wand.and.stars")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.plain)
+                .iosGlassPill(tint: IOSTheme.gpuColor)
+
+                ShareLink(item: Image(uiImage: image), preview: SharePreview("Image HermesDeck", image: Image(uiImage: image))) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                }
+                .iosGlassPill(tint: IOSTheme.secondaryAccent)
+
+                if let onAttachImage {
+                    Button {
+                        onAttachImage(image)
+                        dismiss()
+                    } label: {
+                        Image(systemName: "paperplane.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(IOSTheme.accent, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(12)
+        .iosGlassCard(cornerRadius: 18)
+    }
+
+    private func refreshStatus() async {
+        if let st = try? await connection.client?.fetchMediaStatus() {
+            status = st
+        }
+    }
+
+    private func restoreGlimmer() async {
+        guard let client = connection.client else { return }
+        restoringLLM = true
+        defer { restoringLLM = false }
+        if let res = try? await client.restoreMediaLLM() {
+            message = res.message
+            await refreshStatus()
+            IOSHaptics.success()
+        }
+    }
+
+    private func encodeForEdit(_ image: UIImage) -> String? {
+        let maxDim: CGFloat = 1024
+        let size = image.size
+        let scale = min(1.0, maxDim / max(size.width, size.height))
+        let target = CGSize(width: size.width * scale, height: size.height * scale)
+        let renderer = UIGraphicsImageRenderer(size: target)
+        let resized = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
+        }
+        return resized.jpegData(compressionQuality: 0.85)?.base64EncodedString()
     }
 
     private func generate() async {
@@ -483,10 +688,22 @@ struct MediaStudioSheet: View {
         savedToPhotos = false
         message = nil
         defer { generating = false }
+
         let (w, h) = dimensions
+        let encodedSrc = (mode == "edit") ? sourceImage.flatMap { encodeForEdit($0) } : nil
         do {
-            let res = try await client.generateMedia(MediaGenerateRequest(prompt: prompt, width: w, height: h, steps: selectedSteps))
+            let res = try await client.generateMedia(MediaGenerateRequest(
+                prompt: prompt,
+                width: w,
+                height: h,
+                steps: selectedSteps,
+                mode: mode,
+                tier: tier,
+                inputImageBase64: encodedSrc,
+                imageStrength: mode == "edit" ? editStrength : nil
+            ))
             message = res.message
+            await refreshStatus()
             if let art = res.artifact {
                 let data = try await client.downloadArtifactData(name: art.name)
                 generatedImage = UIImage(data: data)
@@ -496,6 +713,7 @@ struct MediaStudioSheet: View {
             }
         } catch {
             message = error.localizedDescription
+            await refreshStatus()
             IOSHaptics.error()
         }
     }

@@ -534,10 +534,74 @@ public actor RemoteClient {
         return try await performRaw(req)
     }
 
-    public func synthesizeSpeech(text: String, voice: String? = nil) async throws -> Data {
-        let body = try encoder.encode(VoiceTTSRequest(text: text, voice: voice))
-        let req = try makeRequest(path: "/api/voice/tts", method: "POST", body: body)
+    public func synthesizeSpeech(
+        text: String,
+        voice: String? = nil,
+        engine: String? = nil,
+        speed: Double? = nil
+    ) async throws -> Data {
+        let body = try encoder.encode(VoiceTTSRequest(text: text, voice: voice, engine: engine, speed: speed))
+        var req = try makeRequest(path: "/api/voice/tts", method: "POST", body: body)
+        req.timeoutInterval = 30
         return try await performRaw(req)
+    }
+
+    public func streamVoiceChat(_ request: VoiceChatRequest) -> AsyncThrowingStream<String, Error> {
+        let currentBase = self.baseURL
+        let currentToken = self.token
+        let currentSession = self.session
+        let currentEncoder = self.encoder
+
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    guard let url = URL(string: "\(currentBase)/api/voice/chat") else {
+                        throw RemoteClientError.invalidURL
+                    }
+                    var req = URLRequest(url: url)
+                    req.httpMethod = "POST"
+                    req.timeoutInterval = 60
+                    req.setValue("Bearer \(currentToken)", forHTTPHeaderField: "Authorization")
+                    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                    req.httpBody = try currentEncoder.encode(request)
+
+                    let (bytes, response) = try await currentSession.bytes(for: req)
+                    if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                        if http.statusCode == 401 { throw RemoteClientError.unauthorized }
+                        throw RemoteClientError.httpStatus(http.statusCode, "Voice chat error")
+                    }
+
+                    var parser = SSEParser()
+                    for try await line in bytes.lines {
+                        if Task.isCancelled { break }
+                        if let frame = parser.feed(line: line),
+                           let data = frame.data.data(using: .utf8),
+                           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                            if let err = obj["error"] as? String, !err.isEmpty {
+                                throw RemoteClientError.httpStatus(500, err)
+                            }
+                            if let delta = obj["delta"] as? String, !delta.isEmpty {
+                                continuation.yield(delta)
+                            }
+                            if (obj["done"] as? Bool) == true {
+                                break
+                            }
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    if !Task.isCancelled {
+                        continuation.finish(throwing: error)
+                    } else {
+                        continuation.finish()
+                    }
+                }
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
     }
 
     public func fetchCoachingSummary() async throws -> CoachingSummaryDTO {
@@ -555,9 +619,15 @@ public actor RemoteClient {
     public func generateMedia(_ request: MediaGenerateRequest) async throws -> MediaGenerateResponse {
         let body = try encoder.encode(request)
         var req = try makeRequest(path: "/api/media/generate", method: "POST", body: body)
-        req.timeoutInterval = 180
+        req.timeoutInterval = 240
         let data = try await performRaw(req)
         return try decoder.decode(MediaGenerateResponse.self, from: data)
+    }
+
+    public func restoreMediaLLM() async throws -> RemoteActionResponse {
+        let req = try makeRequest(path: "/api/media/restore-llm", method: "POST", body: Data("{}".utf8))
+        let data = try await performRaw(req)
+        return try decoder.decode(RemoteActionResponse.self, from: data)
     }
 
     // MARK: Hermes Sessions & Agentic Runs

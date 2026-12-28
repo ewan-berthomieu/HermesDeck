@@ -2,29 +2,70 @@ import HermesDeckCore
 import SwiftUI
 
 struct RunsView: View {
+    @EnvironmentObject var theme: IOSThemeStore
     @ObservedObject var chatVM: ChatViewModel
     @ObservedObject var connection: ConnectionManager
     @ObservedObject var inbox: NotificationInboxManager
     var onOpenChat: () -> Void
 
     @State private var selectedSection = 0 // 0 = Alertes, 1 = Runs
+    @State private var selectedCategory = "all"
     @State private var expandedIds: Set<Int> = []
+
+    private let categories: [(id: String, label: String)] = [
+        ("all", "Toutes"),
+        ("briefing", "Briefing"),
+        ("bourse", "Bourse"),
+        ("mail", "Mails"),
+        ("homelab", "Homelab"),
+        ("security", "Sécurité"),
+        ("wishlist", "Wishlist"),
+    ]
+
+    private var activeRunsCount: Int {
+        chatVM.runs.filter { $0.status == "running" }.count
+    }
+
+    private var approvalsCount: Int {
+        chatVM.pendingApproval != nil ? 1 : 0
+    }
+
+    private var filteredNotifications: [AgentNotificationDTO] {
+        guard selectedCategory != "all" else { return inbox.notifications }
+        return inbox.notifications.filter { $0.category == selectedCategory }
+    }
 
     var body: some View {
         NavigationStack {
             ZStack {
                 IOSAmbientBackdrop()
 
-                VStack(spacing: 10) {
+                VStack(spacing: 12) {
+                    // 3 clickable KPI pills matching Sentinel & Coaching
+                    HStack(spacing: 8) {
+                        kpiTile("Non lues", count: inbox.unreadCount, color: theme.accentPreset.color) {
+                            selectedSection = 0
+                            selectedCategory = "all"
+                        }
+                        kpiTile("En cours", count: activeRunsCount, color: IOSTheme.secondaryAccent) {
+                            selectedSection = 1
+                        }
+                        kpiTile("Actions", count: approvalsCount, color: IOSTheme.statusWarn) {
+                            selectedSection = approvalsCount > 0 ? 0 : 1
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+
                     Picker("Section", selection: $selectedSection) {
                         Text(inbox.unreadCount > 0 ? "Alertes (\(inbox.unreadCount))" : "Alertes").tag(0)
-                        Text("Runs").tag(1)
+                        Text("Exécutions (\(chatVM.runs.count))").tag(1)
                     }
                     .pickerStyle(.segmented)
                     .padding(.horizontal, 16)
-                    .padding(.top, 6)
 
                     if selectedSection == 0 {
+                        categoryStrip
                         alertsContent
                     } else {
                         runsContent
@@ -65,31 +106,79 @@ struct RunsView: View {
         }
     }
 
-    // MARK: - Proactive Alerts Inbox
+    private func kpiTile(_ title: String, count: Int, color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: {
+            withAnimation(.easeInOut(duration: 0.16)) { action() }
+            IOSHaptics.light()
+        }) {
+            VStack(spacing: 2) {
+                Text("\(count)")
+                    .font(.headline.weight(.bold).monospacedDigit())
+                    .foregroundStyle(color)
+                Text(title)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .iosGlassCard(cornerRadius: 14)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var categoryStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 7) {
+                ForEach(categories, id: \.id) { cat in
+                    let active = selectedCategory == cat.id
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            selectedCategory = cat.id
+                        }
+                        IOSHaptics.light()
+                    } label: {
+                        Text(cat.label)
+                            .font(.caption2.weight(active ? .bold : .medium))
+                            .foregroundStyle(active ? .white : .secondary)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(
+                                active ? theme.accentPreset.color : Color.primary.opacity(0.05),
+                                in: Capsule()
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    // MARK: - Alertes
 
     private var alertsContent: some View {
         Group {
-            if inbox.notifications.isEmpty && chatVM.pendingApproval == nil {
+            if filteredNotifications.isEmpty && chatVM.pendingApproval == nil {
                 ContentUnavailableView(
                     "Aucune alerte",
                     systemImage: "bell.badge",
-                    description: Text("Tes alertes Mac (Briefing, Bourse, Mails, Homelab, CVE, Wishlist) arriveront ici en local, prêtes à répondre en 1 tap.")
+                    description: Text("Tes notifications Mac arrivent ici en local, prêtes à répondre en 1 tap.")
                 )
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 12) {
+                    LazyVStack(spacing: 10) {
                         if let ap = chatVM.pendingApproval {
                             ApprovalBannerCard(approval: ap) { choice in
                                 chatVM.respondApproval(ap, choice: choice)
                             }
                         }
 
-                        ForEach(inbox.notifications) { notif in
+                        ForEach(filteredNotifications) { notif in
                             notificationCard(notif)
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 6)
+                    .padding(.bottom, 16)
                 }
                 .refreshable {
                     await connection.checkHealth()
@@ -104,75 +193,61 @@ struct RunsView: View {
         let isExpanded = expandedIds.contains(notif.id)
 
         return VStack(alignment: .leading, spacing: 9) {
-            HStack(alignment: .top, spacing: 10) {
+            HStack(alignment: .top, spacing: 11) {
                 Image(systemName: style.icon)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(style.color)
-                    .frame(width: 30, height: 30)
-                    .background(style.color.opacity(0.16), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .frame(width: 34, height: 34)
+                    .background(style.color.opacity(0.15), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         if notif.isUnread {
                             Circle()
-                                .fill(IOSTheme.accent)
+                                .fill(theme.accentPreset.color)
                                 .frame(width: 7, height: 7)
                         }
                         Text(notif.title)
                             .font(.subheadline.weight(.semibold))
-                            .lineLimit(isExpanded ? 4 : 2)
+                            .lineLimit(isExpanded ? 4 : 1)
                     }
-                    HStack(spacing: 6) {
-                        if !notif.subtitle.isEmpty {
-                            Text(notif.subtitle)
-                                .lineLimit(1)
-                            Text("·")
-                        }
-                        Text(notif.createdAt, style: .relative)
-                    }
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    Text(notif.createdAt, style: .relative)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 4)
             }
 
             Text(notif.message)
-                .font(.subheadline)
-                .foregroundStyle(.primary.opacity(0.92))
-                .lineLimit(isExpanded ? nil : 4)
+                .font(.caption)
+                .foregroundStyle(.primary.opacity(0.85))
+                .lineLimit(isExpanded ? nil : 2)
                 .onTapGesture {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        if isExpanded {
-                            expandedIds.remove(notif.id)
-                        } else {
-                            expandedIds.insert(notif.id)
-                        }
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        if isExpanded { expandedIds.remove(notif.id) } else { expandedIds.insert(notif.id) }
                     }
                     inbox.markRead(notif, using: connection)
                 }
 
-            HStack(spacing: 8) {
+            HStack(spacing: 7) {
                 Button {
                     chatVM.openNotificationForReply(notif)
                     onOpenChat()
                 } label: {
-                    Label(
-                        notif.sessionId != nil ? "Ouvrir le fil" : "Répondre",
-                        systemImage: notif.sessionId != nil ? "bubble.left.and.bubble.right" : "arrowshape.turn.up.left"
-                    )
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
+                    Label(notif.sessionId != nil ? "Ouvrir" : "Répondre", systemImage: notif.sessionId != nil ? "bubble.left.and.bubble.right" : "arrowshape.turn.up.left")
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
                 }
                 .buttonStyle(.plain)
-                .iosGlassPill(tint: IOSTheme.accent)
+                .iosGlassPill(tint: theme.accentPreset.color)
 
                 Button {
                     chatVM.deepDiveNotification(notif)
                     onOpenChat()
                 } label: {
                     Label("Approfondir", systemImage: "sparkles")
-                        .font(.caption.weight(.semibold))
+                        .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 11)
                         .padding(.vertical, 6)
                 }
@@ -182,7 +257,7 @@ struct RunsView: View {
                 Spacer()
 
                 Button(role: .destructive) {
-                    withAnimation(.easeOut(duration: 0.2)) {
+                    withAnimation(.easeOut(duration: 0.18)) {
                         inbox.archive(notif, using: connection)
                     }
                     IOSHaptics.light()
@@ -190,30 +265,30 @@ struct RunsView: View {
                     Image(systemName: "archivebox")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
-                        .padding(7)
+                        .padding(6)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Archiver l'alerte")
+                .accessibilityLabel("Archiver")
             }
         }
-        .padding(14)
-        .iosGlassCard(cornerRadius: 18)
+        .padding(12)
+        .iosGlassCard(cornerRadius: 16)
         .opacity(notif.status == "read" ? 0.88 : 1.0)
     }
 
-    // MARK: - Runs History
+    // MARK: - Exécutions (humanisées)
 
     private var runsContent: some View {
         Group {
             if chatVM.runs.isEmpty && chatVM.pendingApproval == nil {
                 ContentUnavailableView(
-                    "Aucun run récent",
+                    "Aucune exécution",
                     systemImage: "waveform.path.ecg",
-                    description: Text("Les exécutions agentiques lancées depuis l'iPhone apparaîtront ici avec leurs approbations et statut temps réel.")
+                    description: Text("Tes échanges agentiques lancés depuis l'iPhone apparaîtront ici en temps réel.")
                 )
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 12) {
+                    LazyVStack(spacing: 10) {
                         if let ap = chatVM.pendingApproval {
                             ApprovalBannerCard(approval: ap) { choice in
                                 chatVM.respondApproval(ap, choice: choice)
@@ -221,10 +296,11 @@ struct RunsView: View {
                         }
 
                         ForEach(chatVM.runs) { run in
-                            runRow(run)
+                            runCard(run)
                         }
                     }
-                    .padding(16)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 16)
                 }
                 .refreshable {
                     await connection.checkHealth()
@@ -234,10 +310,10 @@ struct RunsView: View {
         }
     }
 
-    private func runRow(_ run: HermesRunDTO) -> some View {
+    private func runCard(_ run: HermesRunDTO) -> some View {
         let color: Color = {
             switch run.status {
-            case "running": return IOSTheme.accent
+            case "running": return theme.accentPreset.color
             case "waiting_approval": return IOSTheme.statusWarn
             case "completed": return IOSTheme.statusOK
             case "failed": return IOSTheme.statusError
@@ -245,45 +321,53 @@ struct RunsView: View {
             }
         }()
 
+        let stepLabel: String = {
+            if run.lastEvent.hasPrefix("tool:") {
+                let raw = String(run.lastEvent.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+                return ToolHumanizer.describe(pattern: raw).title
+            }
+            if run.lastEvent == "run.started" { return "Démarrage" }
+            if run.lastEvent == "completed" { return "Terminé avec succès" }
+            if run.lastEvent == "cancelled" || run.lastEvent == "stopped" { return "Arrêté par l'utilisateur" }
+            return Humanizer.runStatusLabel(run.status)
+        }()
+
         return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Circle().fill(color).frame(width: 9, height: 9)
-                Text(run.runId.prefix(12))
-                    .font(.subheadline.weight(.semibold).monospaced())
+            HStack(spacing: 10) {
+                Image(systemName: run.status == "running" ? "waveform.path.ecg" : (run.status == "completed" ? "checkmark.circle.fill" : (run.status == "failed" ? "xmark.circle.fill" : "clock.fill")))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(color)
+                    .frame(width: 32, height: 32)
+                    .background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(run.profile == "default" ? "Session principale" : "Profil \(run.profile)")
+                        .font(.subheadline.weight(.semibold))
+                    Text("\(stepLabel) · \(run.startedAt.formatted(date: .omitted, time: .shortened))")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
                 Spacer()
                 Text(Humanizer.runStatusLabel(run.status))
-                    .font(.caption.weight(.semibold))
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(color)
-                    .padding(.horizontal, 9)
+                    .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .iosGlassPill(tint: color)
             }
 
-            HStack {
-                Label(run.profile, systemImage: "person.crop.circle")
-                Spacer()
-                Text(run.startedAt, style: .time)
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-
-            if !run.lastEvent.isEmpty {
-                Text(run.lastEvent)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Button {
                     chatVM.reconnectRun(runId: run.runId)
                     onOpenChat()
                 } label: {
-                    Label("Ouvrir le flux", systemImage: "arrow.triangle.branch")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 10)
+                    Label("Ouvrir", systemImage: "arrow.up.right")
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 11)
                         .padding(.vertical, 6)
                 }
+                .buttonStyle(.plain)
                 .iosGlassPill(tint: IOSTheme.secondaryAccent)
 
                 if run.status == "running" || run.status == "waiting_approval" {
@@ -291,17 +375,20 @@ struct RunsView: View {
                         chatVM.activeRunId = run.runId
                         chatVM.stopActiveRun()
                     } label: {
-                        Label("Stop", systemImage: "stop.fill")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 10)
+                        Label("Arrêter", systemImage: "stop.fill")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(IOSTheme.statusError)
+                            .padding(.horizontal, 11)
                             .padding(.vertical, 6)
                     }
+                    .buttonStyle(.plain)
                     .iosGlassPill(tint: IOSTheme.statusError)
                 }
+                Spacer()
             }
         }
-        .padding(14)
-        .iosGlassCard(cornerRadius: 18)
+        .padding(12)
+        .iosGlassCard(cornerRadius: 16)
     }
 
     private var connectionBadge: some View {
@@ -309,7 +396,7 @@ struct RunsView: View {
             Circle()
                 .fill(connection.isOnline ? IOSTheme.statusOK : IOSTheme.statusError)
                 .frame(width: 7, height: 7)
-            Text(connection.isOnline ? "Mac OK" : "Hors ligne")
+            Text(connection.isOnline ? "En ligne" : "Hors ligne")
                 .font(.caption2.weight(.semibold))
         }
         .padding(.horizontal, 9)
@@ -326,8 +413,8 @@ struct RunsView: View {
         case "briefing": return ("sun.max.fill", .orange)
         case "wishlist": return ("tag.fill", .pink)
         case "imessage": return ("message.fill", .green)
-        case "run": return ("waveform.path.ecg", IOSTheme.accent)
-        default: return ("bell.fill", IOSTheme.accent)
+        case "run": return ("waveform.path.ecg", IOSTheme.statusOK)
+        default: return ("bell.fill", IOSTheme.secondaryAccent)
         }
     }
 }

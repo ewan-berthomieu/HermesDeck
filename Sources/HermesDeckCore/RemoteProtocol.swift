@@ -836,14 +836,40 @@ public struct LiveBrowserActionRequest: Codable, Equatable, Sendable {
     }
 }
 
-// 6. Voice Live TTS
+// 6. Voice Live TTS & Fast Direct Voice Chat
 public struct VoiceTTSRequest: Codable, Equatable, Sendable {
     public var text: String
     public var voice: String?
+    public var engine: String? // "kokoro" | "qwen3-tts"
+    public var speed: Double?
 
-    public init(text: String, voice: String? = nil) {
+    public init(text: String, voice: String? = nil, engine: String? = nil, speed: Double? = nil) {
         self.text = text
         self.voice = voice
+        self.engine = engine
+        self.speed = speed
+    }
+}
+
+public struct VoiceChatTurnDTO: Codable, Equatable, Sendable {
+    public var role: String
+    public var content: String
+
+    public init(role: String, content: String) {
+        self.role = role
+        self.content = content
+    }
+}
+
+public struct VoiceChatRequest: Codable, Equatable, Sendable {
+    public var text: String
+    public var history: [VoiceChatTurnDTO]
+    public var useBrainContext: Bool
+
+    public init(text: String, history: [VoiceChatTurnDTO] = [], useBrainContext: Bool = true) {
+        self.text = text
+        self.history = history
+        self.useBrainContext = useBrainContext
     }
 }
 
@@ -870,16 +896,47 @@ public struct CoachingSummaryDTO: Codable, Equatable, Sendable {
     }
 }
 
-// 8. Local Media Studio
+// 8. Local Media Studio (Fast + Edit + Uncensored Ultra Auto-Swap)
 public struct MediaStatusDTO: Codable, Equatable, Sendable {
     public var available: Bool
     public var backend: String
     public var detail: String
+    public var ultraAvailable: Bool
+    public var ultraModel: String
+    public var editAvailable: Bool
+    public var glimmerPaused: Bool
+    public var graceSecondsRemaining: Int
 
-    public init(available: Bool = false, backend: String = "none", detail: String = "") {
+    public init(
+        available: Bool = false,
+        backend: String = "none",
+        detail: String = "",
+        ultraAvailable: Bool = false,
+        ultraModel: String = "",
+        editAvailable: Bool = false,
+        glimmerPaused: Bool = false,
+        graceSecondsRemaining: Int = 0
+    ) {
         self.available = available
         self.backend = backend
         self.detail = detail
+        self.ultraAvailable = ultraAvailable
+        self.ultraModel = ultraModel
+        self.editAvailable = editAvailable
+        self.glimmerPaused = glimmerPaused
+        self.graceSecondsRemaining = graceSecondsRemaining
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        available = try c.decodeIfPresent(Bool.self, forKey: .available) ?? false
+        backend = try c.decodeIfPresent(String.self, forKey: .backend) ?? "none"
+        detail = try c.decodeIfPresent(String.self, forKey: .detail) ?? ""
+        ultraAvailable = try c.decodeIfPresent(Bool.self, forKey: .ultraAvailable) ?? false
+        ultraModel = try c.decodeIfPresent(String.self, forKey: .ultraModel) ?? ""
+        editAvailable = try c.decodeIfPresent(Bool.self, forKey: .editAvailable) ?? false
+        glimmerPaused = try c.decodeIfPresent(Bool.self, forKey: .glimmerPaused) ?? false
+        graceSecondsRemaining = try c.decodeIfPresent(Int.self, forKey: .graceSecondsRemaining) ?? 0
     }
 }
 
@@ -888,12 +945,41 @@ public struct MediaGenerateRequest: Codable, Equatable, Sendable {
     public var width: Int
     public var height: Int
     public var steps: Int
+    public var mode: String // "generate" | "edit"
+    public var tier: String // "fast" | "ultra"
+    public var inputImageBase64: String?
+    public var imageStrength: Double?
 
-    public init(prompt: String, width: Int = 768, height: Int = 768, steps: Int = 4) {
+    public init(
+        prompt: String,
+        width: Int = 768,
+        height: Int = 768,
+        steps: Int = 6,
+        mode: String = "generate",
+        tier: String = "fast",
+        inputImageBase64: String? = nil,
+        imageStrength: Double? = nil
+    ) {
         self.prompt = prompt
         self.width = width
         self.height = height
         self.steps = steps
+        self.mode = mode
+        self.tier = tier
+        self.inputImageBase64 = inputImageBase64
+        self.imageStrength = imageStrength
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        prompt = try c.decode(String.self, forKey: .prompt)
+        width = try c.decodeIfPresent(Int.self, forKey: .width) ?? 768
+        height = try c.decodeIfPresent(Int.self, forKey: .height) ?? 768
+        steps = try c.decodeIfPresent(Int.self, forKey: .steps) ?? 6
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "generate"
+        tier = try c.decodeIfPresent(String.self, forKey: .tier) ?? "fast"
+        inputImageBase64 = try c.decodeIfPresent(String.self, forKey: .inputImageBase64)
+        imageStrength = try c.decodeIfPresent(Double.self, forKey: .imageStrength)
     }
 }
 
@@ -1155,6 +1241,92 @@ public enum CoachingParser {
 
         let subjectHints = ["budget", "facture", "abonnement", "dépense", "depense", "salaire", "paie", "loyer", "impot", "impôt"]
         return subjectHints.contains(where: { sub.contains($0) })
+    }
+}
+
+// MARK: - Voice Text Cleaner & Streaming Sentence Splitter (Pure Foundation)
+
+public enum VoiceTextCleaner {
+    public static func cleanForSpeech(_ raw: String) -> String {
+        var s = raw.replacingOccurrences(of: "\r\n", with: "\n")
+
+        // Strip <think>...</think> blocks (including unclosed trailing block)
+        if let thinkRegex = try? NSRegularExpression(pattern: #"<think>[\s\S]*?(?:</think>|$)"#, options: [.caseInsensitive]) {
+            s = thinkRegex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..<s.endIndex, in: s), withTemplate: " ")
+        }
+        // Strip fenced code blocks
+        if let codeRegex = try? NSRegularExpression(pattern: #"```[\s\S]*?```"#) {
+            s = codeRegex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..<s.endIndex, in: s), withTemplate: " ")
+        }
+        // Markdown links [label](url) -> label
+        if let linkRegex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\([^\)]+\)"#) {
+            s = linkRegex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..<s.endIndex, in: s), withTemplate: "$1")
+        }
+        // Bare URLs
+        if let urlRegex = try? NSRegularExpression(pattern: #"https?://\S+"#) {
+            s = urlRegex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..<s.endIndex, in: s), withTemplate: "")
+        }
+        // Markdown table separator lines
+        let lines = s.components(separatedBy: "\n").filter { line in
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.contains("|") && t.contains("-") {
+                let stripped = t.replacingOccurrences(of: "|", with: "").replacingOccurrences(of: "-", with: "").replacingOccurrences(of: ":", with: "").replacingOccurrences(of: " ", with: "")
+                if stripped.isEmpty { return false }
+            }
+            return true
+        }
+        s = lines.joined(separator: " ")
+
+        // Inline markdown formatting
+        for token in ["**", "__", "`", "~~", "### ", "## ", "# ", "> "] {
+            s = s.replacingOccurrences(of: token, with: " ")
+        }
+        s = s.replacingOccurrences(of: "|", with: ", ")
+            .replacingOccurrences(of: "*", with: "")
+            .replacingOccurrences(of: "☤", with: "")
+
+        // Collapse whitespace
+        if let wsRegex = try? NSRegularExpression(pattern: #"\s+"#) {
+            s = wsRegex.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..<s.endIndex, in: s), withTemplate: " ")
+        }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public static func popCompleteSentences(from buffer: inout String, minLength: Int = 18) -> [String] {
+        var emitted: [String] = []
+        let terminators: Set<Character> = [".", "!", "?", "…", "\n"]
+
+        while true {
+            var splitIndex: String.Index?
+            var idx = buffer.startIndex
+            var count = 0
+            while idx < buffer.endIndex {
+                let ch = buffer[idx]
+                count += 1
+                if terminators.contains(ch) {
+                    let isNewline = (ch == "\n")
+                    let next = buffer.index(after: idx)
+                    let atBoundary = isNewline || next == buffer.endIndex || buffer[next].isWhitespace
+                    if atBoundary && (isNewline || count >= minLength) {
+                        // Avoid splitting on digits like "3.14" or common short abbreviations
+                        let isDecimal = (ch == "." && next < buffer.endIndex && buffer[next].isNumber)
+                        if !isDecimal {
+                            splitIndex = next
+                            break
+                        }
+                    }
+                }
+                idx = buffer.index(after: idx)
+            }
+            guard let cut = splitIndex else { break }
+            let rawChunk = String(buffer[..<cut])
+            buffer = String(buffer[cut...])
+            let cleaned = cleanForSpeech(rawChunk)
+            if cleaned.count >= 2 {
+                emitted.append(cleaned)
+            }
+        }
+        return emitted
     }
 }
 

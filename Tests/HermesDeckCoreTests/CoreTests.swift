@@ -724,4 +724,38 @@ final class CoreTests: XCTestCase {
         XCTAssertFalse(CoachingParser.isGenuineBudgetMemory(subject: "file-habits", tags: "rules"))
         XCTAssertTrue(CoachingParser.isGenuineBudgetMemory(subject: "Facture fibre décembre", tags: "facture,budget"))
     }
+
+    func testVoiceTextCleanerSentenceSplitterAndMediaDTOs() throws {
+        let raw = "<think>Analyse interne.</think>\n**Salut Ewan !** Voici [ton lien](https://example.com) et `code` :\n```py\nprint(1)\n```\nTout tourne."
+        let cleaned = VoiceTextCleaner.cleanForSpeech(raw)
+        XCTAssertFalse(cleaned.contains("<think>"))
+        XCTAssertFalse(cleaned.contains("Analyse interne"))
+        XCTAssertFalse(cleaned.contains("https://"))
+        XCTAssertFalse(cleaned.contains("**"))
+        XCTAssertFalse(cleaned.contains("print(1)"))
+        XCTAssertTrue(cleaned.contains("Salut Ewan !"))
+        XCTAssertTrue(cleaned.contains("ton lien"))
+
+        var buffer = "Bonjour, tout est parfaitement opérationnel sur ton Mac ! Veux-tu autre chose ? Suite en"
+        let sentences = VoiceTextCleaner.popCompleteSentences(from: &buffer)
+        XCTAssertEqual(sentences.count, 2)
+        XCTAssertEqual(sentences[0], "Bonjour, tout est parfaitement opérationnel sur ton Mac !")
+        XCTAssertEqual(sentences[1], "Veux-tu autre chose ?")
+        XCTAssertEqual(buffer.trimmingCharacters(in: .whitespaces), "Suite en")
+
+        // Backwards-compatible MediaStatusDTO decoding
+        let oldJSON = Data(#"{"available":true,"backend":"mflux-z-image-turbo","detail":"OK"}"#.utf8)
+        let status = try JSONDecoder().decode(MediaStatusDTO.self, from: oldJSON)
+        XCTAssertTrue(status.available)
+        XCTAssertFalse(status.ultraAvailable)
+        XCTAssertFalse(status.glimmerPaused)
+
+        // MediaGenerateRequest edit/ultra round-trip
+        let req = MediaGenerateRequest(prompt: "Change sky to sunset", width: 768, height: 768, steps: 8, mode: "edit", tier: "ultra", inputImageBase64: "abc", imageStrength: 0.65)
+        let data = try JSONEncoder().encode(req)
+        let decoded = try JSONDecoder().decode(MediaGenerateRequest.self, from: data)
+        XCTAssertEqual(decoded.mode, "edit")
+        XCTAssertEqual(decoded.tier, "ultra")
+        XCTAssertEqual(decoded.imageStrength, 0.65)
+    }
 }

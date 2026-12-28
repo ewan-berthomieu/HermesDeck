@@ -20,6 +20,7 @@ struct HermesDeckIOSApp: App {
     @StateObject private var voice = VoiceController()
     @StateObject private var phoneNode = PhoneNodeClient(capabilities: PhoneCapabilities())
     @StateObject private var inbox = NotificationInboxManager()
+    @StateObject private var themeStore = IOSThemeStore()
     @State private var selectedTab = 0
 
     var body: some Scene {
@@ -56,8 +57,14 @@ struct HermesDeckIOSApp: App {
                             Label("Cerveau", systemImage: "brain.head.profile")
                         }
                         .tag(3)
+
+                    SettingsView(connection: connection, phoneNode: phoneNode, voice: voice)
+                        .tabItem {
+                            Label("Réglages", systemImage: "slider.horizontal.3")
+                        }
+                        .tag(4)
                 }
-                .tint(IOSTheme.accent)
+                .tint(themeStore.accentPreset.color)
 
                 if chatVM.isStreaming && selectedTab != 0 {
                     Button {
@@ -194,6 +201,8 @@ struct HermesDeckIOSApp: App {
             .onOpenURL { url in
                 handleDeepLink(url)
             }
+            .environmentObject(themeStore)
+            .preferredColorScheme(themeStore.colorScheme)
         }
     }
 

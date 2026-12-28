@@ -1,22 +1,36 @@
 import SwiftUI
 
 struct LiveVoiceSheet: View {
+    @EnvironmentObject var theme: IOSThemeStore
     @ObservedObject var voice: VoiceController
     @ObservedObject var chatVM: ChatViewModel
     @ObservedObject var connection: ConnectionManager
     @Environment(\.dismiss) private var dismiss
 
-    @State private var autoSendEnabled = true
+    @State private var directMode = true
+    @State private var continuousLoop = true
 
-    private var lastUserText: String {
-        if voice.isRecording {
+    private var activeUserText: String {
+        if directMode {
             return voice.transcript
         }
-        return chatVM.messages.last(where: { $0.role == "user" })?.content ?? ""
+        return voice.isRecording
+            ? voice.transcript
+            : (chatVM.messages.last(where: { $0.role == "user" })?.content ?? "")
     }
 
-    private var lastAssistantText: String {
-        chatVM.messages.last(where: { $0.role == "assistant" })?.content ?? ""
+    private var activeAssistantText: String {
+        if directMode {
+            return voice.liveAssistantText
+        }
+        return chatVM.messages.last(where: { $0.role == "assistant" })?.content ?? ""
+    }
+
+    private var effectiveState: VoiceLiveState {
+        if voice.isRecording { return .listening }
+        if voice.isSpeaking { return .speaking }
+        if (!directMode && chatVM.isStreaming) || voice.state == .thinking { return .thinking }
+        return .idle
     }
 
     var body: some View {
@@ -24,21 +38,34 @@ struct LiveVoiceSheet: View {
             ZStack {
                 IOSAmbientBackdrop()
 
-                VStack(spacing: 18) {
-                    // Status pill
+                VStack(spacing: 16) {
+                    // Mode switcher: Direct ultra-rapide vs Agent outils
+                    Picker("Mode", selection: $directMode) {
+                        Text("Direct (~1,5 s)").tag(true)
+                        Text("Agent (Outils)").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 6)
+
+                    // Live status badge
                     HStack(spacing: 7) {
                         Circle()
                             .fill(orbColor)
                             .frame(width: 8, height: 8)
                         Text(stateLabel)
                             .font(.caption.weight(.semibold))
+                        if directMode {
+                            Text("· \(engineShortLabel)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 6)
                     .iosGlassPill(tint: orbColor)
-                    .padding(.top, 8)
 
-                    if let err = chatVM.errorMessage ?? voice.errorMessage {
+                    if let err = voice.errorMessage ?? (!directMode ? chatVM.errorMessage : nil) {
                         HStack(spacing: 8) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .foregroundStyle(IOSTheme.statusError)
@@ -47,8 +74,8 @@ struct LiveVoiceSheet: View {
                                 .lineLimit(2)
                             Spacer()
                             Button {
-                                chatVM.errorMessage = nil
                                 voice.errorMessage = nil
+                                chatVM.errorMessage = nil
                             } label: {
                                 Image(systemName: "xmark").font(.caption2)
                             }
@@ -59,41 +86,44 @@ struct LiveVoiceSheet: View {
                         .padding(.horizontal, 18)
                     }
 
-                    Spacer(minLength: 4)
+                    Spacer(minLength: 0)
 
-                    // Strictly fixed-frame orb — zero frame animation, zero jumping/drifting!
+                    // Fixed-frame reactive orb (ZERO jumping / ZERO frame animation)
                     TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
                         let t = context.date.timeIntervalSinceReferenceDate
-                        let wave = (sin(t * 2.6) + 1.0) * 0.5
-                        let level = voice.isRecording ? voice.audioLevel : (voice.isSpeaking ? 0.45 + 0.3 * wave : (chatVM.isStreaming ? 0.25 + 0.2 * wave : 0.08 * wave))
-                        let outerScale = 1.0 + 0.14 * wave + 0.22 * level
-                        let midScale = 1.0 + 0.08 * wave + 0.14 * level
-                        let coreScale = 1.0 + 0.06 * level
+                        let wave = (sin(t * 2.8) + 1.0) * 0.5
+                        let level: Double = {
+                            switch effectiveState {
+                            case .listening: return max(0.10, voice.audioLevel)
+                            case .speaking: return 0.42 + 0.30 * wave
+                            case .thinking: return 0.24 + 0.18 * wave
+                            case .idle: return 0.05 * wave
+                            }
+                        }()
 
                         ZStack {
                             Circle()
-                                .fill(orbColor.opacity(0.11))
+                                .fill(orbColor.opacity(0.12))
                                 .frame(width: 190, height: 190)
-                                .scaleEffect(outerScale)
+                                .scaleEffect(1.0 + 0.12 * wave + 0.24 * level)
 
                             Circle()
                                 .strokeBorder(orbColor.opacity(0.32), lineWidth: 1.5)
-                                .frame(width: 164, height: 164)
-                                .scaleEffect(midScale)
+                                .frame(width: 162, height: 162)
+                                .scaleEffect(1.0 + 0.07 * wave + 0.14 * level)
 
                             Circle()
                                 .fill(
                                     RadialGradient(
-                                        colors: [orbColor.opacity(0.96), orbColor.opacity(0.55), IOSTheme.secondaryAccent.opacity(0.32)],
+                                        colors: [orbColor.opacity(0.95), orbColor.opacity(0.55), IOSTheme.secondaryAccent.opacity(0.32)],
                                         center: .topLeading,
                                         startRadius: 10,
-                                        endRadius: 96
+                                        endRadius: 92
                                     )
                                 )
                                 .frame(width: 132, height: 132)
                                 .overlay {
-                                    Circle()
-                                        .strokeBorder(Color.white.opacity(0.32), lineWidth: 1)
+                                    Circle().strokeBorder(.white.opacity(0.30), lineWidth: 1)
                                 }
                                 .overlay {
                                     Image(systemName: orbIcon)
@@ -101,54 +131,54 @@ struct LiveVoiceSheet: View {
                                         .foregroundStyle(.white)
                                 }
                                 .shadow(color: orbColor.opacity(0.45), radius: 22)
-                                .scaleEffect(coreScale)
+                                .scaleEffect(1.0 + 0.07 * level)
                         }
                         .frame(width: 240, height: 240)
                         .contentShape(Circle())
                         .onTapGesture { handleOrbTap() }
                     }
 
-                    // Live conversation card (you + Hermes streaming reply)
+                    // Clean live conversation card
                     VStack(alignment: .leading, spacing: 10) {
-                        if !lastUserText.isEmpty {
+                        if !activeUserText.isEmpty {
                             HStack(alignment: .top, spacing: 8) {
                                 Image(systemName: "person.wave.2.fill")
                                     .font(.caption)
                                     .foregroundStyle(voice.isRecording ? IOSTheme.statusError : .secondary)
                                     .padding(.top, 2)
-                                Text(lastUserText)
+                                Text(activeUserText)
                                     .font(.subheadline)
                                     .foregroundStyle(.primary)
                                     .lineLimit(3)
                                 Spacer(minLength: 0)
                             }
                         } else if voice.isRecording {
-                            Text("Parle naturellement… je t'écoute.")
+                            Text("Parle naturellement…")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
 
-                        if !lastUserText.isEmpty && (!lastAssistantText.isEmpty || chatVM.isStreaming) {
+                        if !activeUserText.isEmpty && (!activeAssistantText.isEmpty || effectiveState == .thinking) {
                             Divider().opacity(0.25)
                         }
 
-                        if chatVM.isStreaming && lastAssistantText.isEmpty {
+                        if effectiveState == .thinking && activeAssistantText.isEmpty {
                             HStack(spacing: 8) {
                                 ProgressView().controlSize(.small)
-                                Text("Hermes prépare sa réponse…")
+                                Text("Je réfléchis…")
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
                             }
-                        } else if !lastAssistantText.isEmpty {
+                        } else if !activeAssistantText.isEmpty {
                             ScrollView {
-                                Text(lastAssistantText)
+                                Text(activeAssistantText)
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
-                            .frame(maxHeight: 115)
+                            .frame(maxHeight: 112)
                         } else if !voice.isRecording {
-                            Text("Touche l'orbe ci-dessus pour poser une question à voix haute.")
+                            Text("Touche l'orbe pour démarrer une discussion vocale fluide en français.")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .center)
@@ -160,21 +190,13 @@ struct LiveVoiceSheet: View {
                     .iosGlassCard(cornerRadius: 18)
                     .padding(.horizontal, 18)
 
-                    Spacer(minLength: 4)
+                    Spacer(minLength: 0)
 
-                    // Compact pill toggles
-                    HStack(spacing: 10) {
-                        pillToggle("Envoi auto", icon: "timer", isOn: $autoSendEnabled)
-                        pillToggle("Voix Mac", icon: "speaker.wave.2.fill", isOn: $voice.useMacNaturalTTS)
-                    }
-                    .padding(.horizontal, 18)
-
-                    // Ergonomic 3-button dock
+                    // Compact 3-button dock
                     HStack(spacing: 24) {
                         Button {
-                            voice.stopSpeaking()
-                            voice.stopRecording()
-                            if chatVM.isStreaming {
+                            voice.interruptAll()
+                            if !directMode && chatVM.isStreaming {
                                 chatVM.stopActiveRun()
                             }
                             IOSHaptics.light()
@@ -191,32 +213,29 @@ struct LiveVoiceSheet: View {
                         Button {
                             handleOrbTap()
                         } label: {
-                            Image(systemName: voice.isRecording ? "arrow.up" : "mic.fill")
+                            Image(systemName: effectiveState == .listening ? "arrow.up" : "mic.fill")
                                 .font(.title2.weight(.semibold))
                                 .foregroundStyle(.white)
                                 .frame(width: 74, height: 74)
                                 .background(orbColor, in: Circle())
-                                .shadow(color: orbColor.opacity(0.4), radius: 14)
+                                .shadow(color: orbColor.opacity(0.42), radius: 14)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(voice.isRecording ? "Envoyer" : "Parler")
+                        .accessibilityLabel(effectiveState == .listening ? "Envoyer" : "Parler")
 
                         Button {
-                            voice.stopRecording()
-                            voice.stopSpeaking()
-                            Task {
-                                await chatVM.createNewSession(title: "Voix Live")
-                            }
+                            continuousLoop.toggle()
+                            theme.voiceContinuousLoop = continuousLoop
                             IOSHaptics.light()
                         } label: {
-                            Image(systemName: "plus.bubble")
-                                .font(.title3)
-                                .foregroundStyle(.primary)
+                            Image(systemName: continuousLoop ? "repeat.circle.fill" : "repeat.circle")
+                                .font(.title2)
+                                .foregroundStyle(continuousLoop ? theme.accentPreset.color : .secondary)
                                 .frame(width: 56, height: 56)
-                                .iosGlassCard(cornerRadius: 28)
+                                .iosGlassCard(cornerRadius: 28, tint: continuousLoop ? theme.accentPreset.color : nil)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Nouvelle session vocale")
+                        .accessibilityLabel("Boucle mains-libres")
                     }
                     .padding(.bottom, 18)
                 }
@@ -226,77 +245,112 @@ struct LiveVoiceSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Fermer") {
-                        voice.stopRecording()
-                        voice.stopSpeaking()
+                        voice.deactivateLiveSession()
                         dismiss()
                     }
                 }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        voice.interruptAll()
+                        if directMode {
+                            voice.clearLiveHistory()
+                        } else {
+                            Task { await chatVM.createNewSession(title: "Voix Live") }
+                        }
+                        IOSHaptics.light()
+                    } label: {
+                        Image(systemName: "plus.bubble")
+                    }
+                    .accessibilityLabel("Nouvelle conversation")
+                }
             }
             .onAppear {
+                directMode = theme.voiceDirectMode
+                continuousLoop = theme.voiceContinuousLoop
                 voice.speakReplies = true
-                voice.configureMacTTS(client: connection.client)
+                voice.configure(client: connection.client, engine: theme.voiceEngine, speed: theme.voiceSpeed)
+                voice.activateLiveSession()
                 chatVM.errorMessage = nil
                 voice.errorMessage = nil
             }
             .onDisappear {
-                voice.stopRecording()
+                voice.deactivateLiveSession()
             }
         }
     }
 
-    private func pillToggle(_ title: String, icon: String, isOn: Binding<Bool>) -> some View {
-        Button {
-            isOn.wrappedValue.toggle()
-            IOSHaptics.light()
-        } label: {
-            Label(title, systemImage: icon)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(isOn.wrappedValue ? IOSTheme.accent : .secondary)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 9)
-                .iosGlassPill(tint: isOn.wrappedValue ? IOSTheme.accent : nil)
+    private var engineShortLabel: String {
+        switch theme.voiceEngine {
+        case "qwen3-tts": return "Qwen3 FR"
+        case "device": return "iPhone"
+        default: return "Kokoro FR"
         }
-        .buttonStyle(.plain)
     }
 
     private var orbColor: Color {
-        if voice.isRecording { return IOSTheme.statusError }
-        if chatVM.isStreaming { return IOSTheme.secondaryAccent }
-        if voice.isSpeaking { return IOSTheme.statusOK }
-        return IOSTheme.accent
+        switch effectiveState {
+        case .listening: return IOSTheme.statusError
+        case .thinking: return IOSTheme.secondaryAccent
+        case .speaking: return IOSTheme.statusOK
+        case .idle: return theme.accentPreset.color
+        }
     }
 
     private var orbIcon: String {
-        if voice.isRecording { return "waveform" }
-        if chatVM.isStreaming { return "sparkles" }
-        if voice.isSpeaking { return "speaker.wave.2.fill" }
-        return "mic.fill"
+        switch effectiveState {
+        case .listening: return "waveform"
+        case .thinking: return "sparkles"
+        case .speaking: return "speaker.wave.2.fill"
+        case .idle: return "mic.fill"
+        }
     }
 
     private var stateLabel: String {
-        if voice.isRecording { return "À l'écoute…" }
-        if chatVM.isStreaming { return "Hermes réfléchit…" }
-        if voice.isSpeaking { return "Hermes parle…" }
-        return "Prêt à écouter"
+        switch effectiveState {
+        case .listening: return "À l'écoute…"
+        case .thinking: return "Réponse en cours…"
+        case .speaking: return "Hermes parle…"
+        case .idle: return "Touche pour parler"
+        }
     }
 
     private func handleOrbTap() {
-        voice.configureMacTTS(client: connection.client)
-        if voice.isSpeaking {
-            voice.stopSpeaking()
+        voice.configure(client: connection.client, engine: theme.voiceEngine, speed: theme.voiceSpeed)
+
+        // Barge-in when speaking or thinking
+        if effectiveState == .speaking || effectiveState == .thinking {
+            voice.interruptAll()
+            if !directMode && chatVM.isStreaming {
+                chatVM.stopActiveRun()
+            }
+            startListeningTurn()
+            return
         }
+
         if voice.isRecording {
             voice.toggleRecording { text in
-                chatVM.sendVoiceMessage(text, voice: voice)
+                dispatchUtterance(text)
             }
         } else {
-            if autoSendEnabled {
-                voice.startRecording(autoCommitAfterSilence: 1.8) { text in
-                    chatVM.sendVoiceMessage(text, voice: voice)
+            startListeningTurn()
+        }
+    }
+
+    private func startListeningTurn() {
+        voice.startRecording(autoCommitAfterSilence: 1.1) { text in
+            dispatchUtterance(text)
+        }
+    }
+
+    private func dispatchUtterance(_ text: String) {
+        if directMode, let client = connection.client {
+            voice.runDirectVoiceTurn(userText: text, client: client) {
+                if continuousLoop {
+                    startListeningTurn()
                 }
-            } else {
-                voice.startRecording()
             }
+        } else {
+            chatVM.sendVoiceMessage(text, voice: voice)
         }
     }
 }

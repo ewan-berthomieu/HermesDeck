@@ -911,7 +911,7 @@ struct ApprovalBannerCard: View {
 
 // MARK: - Camera Image Picker
 
-private struct ImageCameraPicker: UIViewControllerRepresentable {
+struct ImageCameraPicker: UIViewControllerRepresentable {
     var onCapture: (UIImage) -> Void
     @Environment(\.dismiss) private var dismiss
 
