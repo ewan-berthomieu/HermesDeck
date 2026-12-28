@@ -3,6 +3,7 @@ import SwiftUI
 import UIKit
 
 struct LiveBrowserSheet: View {
+    @EnvironmentObject private var theme: IOSThemeStore
     @ObservedObject var connection: ConnectionManager
     @Environment(\.dismiss) private var dismiss
 
@@ -53,7 +54,7 @@ struct LiveBrowserSheet: View {
                         } label: {
                             Image(systemName: "arrow.right.circle.fill")
                                 .font(.title2)
-                                .foregroundStyle(IOSTheme.accent)
+                                .foregroundStyle(theme.accent)
                         }
                         .disabled(isLoading)
                     }
@@ -96,7 +97,7 @@ struct LiveBrowserSheet: View {
                         VStack(spacing: 10) {
                             Image(systemName: "globe")
                                 .font(.system(size: 40))
-                                .foregroundStyle(IOSTheme.accent.opacity(0.75))
+                                .foregroundStyle(theme.accent.opacity(0.75))
                             Text("Navigateur isolé sur le Mac")
                                 .font(.headline)
                             Text("Saisis une URL pour observer en direct le rendu sandboxé sans toucher à ton navigateur personnel.")

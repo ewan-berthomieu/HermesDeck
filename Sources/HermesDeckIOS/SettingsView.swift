@@ -6,30 +6,91 @@ struct SettingsView: View {
     @ObservedObject var connection: ConnectionManager
     @ObservedObject var phoneNode: PhoneNodeClient
     @ObservedObject var voice: VoiceController
+    var embedded: Bool = false
 
     @State private var showPhoneNodeSheet = false
+    @State private var showMediaStudio = false
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                IOSAmbientBackdrop()
-
-                ScrollView {
-                    VStack(spacing: 14) {
-                        livePreviewCard
-                        appearanceCard
-                        voiceCard
-                        connectionCard
-                        phoneNodeCard
-                    }
-                    .padding(16)
+        if embedded {
+            settingsContent
+                .navigationTitle("Réglages")
+                .navigationBarTitleDisplayMode(.inline)
+                .sheet(isPresented: $showPhoneNodeSheet) {
+                    PhoneNodeSheet(phoneNode: phoneNode, connection: connection)
+                        .environmentObject(theme)
                 }
-            }
-            .navigationTitle("Réglages")
-            .sheet(isPresented: $showPhoneNodeSheet) {
-                PhoneNodeSheet(phoneNode: phoneNode, connection: connection)
+                .sheet(isPresented: $showMediaStudio) {
+                    MediaStudioSheet(connection: connection)
+                        .environmentObject(theme)
+                }
+        } else {
+            NavigationStack {
+                settingsContent
+                    .navigationTitle("Réglages")
+                    .sheet(isPresented: $showPhoneNodeSheet) {
+                        PhoneNodeSheet(phoneNode: phoneNode, connection: connection)
+                            .environmentObject(theme)
+                    }
+                    .sheet(isPresented: $showMediaStudio) {
+                        MediaStudioSheet(connection: connection)
+                            .environmentObject(theme)
+                    }
             }
         }
+    }
+
+    private var settingsContent: some View {
+        ZStack {
+            IOSAmbientBackdrop()
+
+            ScrollView {
+                VStack(spacing: 14) {
+                    studioPhotoLauncherCard
+                    livePreviewCard
+                    appearanceCard
+                    voiceCard
+                    connectionCard
+                    phoneNodeCard
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
+            }
+        }
+    }
+
+    private var studioPhotoLauncherCard: some View {
+        Button {
+            showMediaStudio = true
+            IOSHaptics.light()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "wand.and.stars")
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(theme.onAccent)
+                    .frame(width: 40, height: 40)
+                    .background(theme.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Studio Photo")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text("Outil ponctuel · Zéro historique enregistré")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text("Ouvrir")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(theme.onAccent)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(theme.accent, in: Capsule())
+            }
+            .padding(14)
+            .iosGlassCard(cornerRadius: 20, tint: theme.accent)
+        }
+        .buttonStyle(.plain)
     }
 
     private var livePreviewCard: some View {
@@ -37,11 +98,11 @@ struct SettingsView: View {
             HStack(spacing: 10) {
                 Image(systemName: "sparkles")
                     .font(.headline)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(theme.onAccent)
                     .frame(width: 36, height: 36)
-                    .background(theme.accentPreset.color, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .background(theme.accent, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Aperçu en direct")
+                    Text("Nova · Aperçu en direct")
                         .font(.subheadline.weight(.semibold))
                     Text("\(theme.appearanceMode.label) · \(theme.glassStyle.label) · \(theme.accentPreset.label)")
                         .font(.caption2)
@@ -49,38 +110,38 @@ struct SettingsView: View {
                         .lineLimit(1)
                 }
                 Spacer()
-                Text("v2.2")
+                Text("v2.3")
                     .font(.caption2.weight(.bold).monospacedDigit())
-                    .foregroundStyle(theme.accentPreset.color)
+                    .foregroundStyle(theme.accent)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4)
-                    .iosGlassPill(tint: theme.accentPreset.color)
+                    .iosGlassPill(tint: theme.accent)
             }
             HStack(spacing: 8) {
-                Text("Bouton principal")
+                Text("Action principale")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(theme.onAccent)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .background(theme.accentPreset.color, in: Capsule())
-                Text("Pilule verre")
+                    .background(theme.accent, in: Capsule())
+                Text("Badge verre")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(theme.accentPreset.color)
+                    .foregroundStyle(theme.accent)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .iosGlassPill(tint: theme.accentPreset.color)
+                    .iosGlassPill(tint: theme.accent)
                 Spacer()
             }
         }
         .padding(14)
-        .iosGlassCard(cornerRadius: 20, tint: theme.accentPreset.color)
+        .iosGlassCard(cornerRadius: 20, tint: theme.accent)
     }
 
     private var appearanceCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Label("Apparence & Liquid Glass", systemImage: "paintbrush.fill")
+            Label("Style & couleurs", systemImage: "paintbrush.fill")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(theme.accentPreset.color)
+                .foregroundStyle(theme.accent)
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("Thème").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
@@ -93,7 +154,7 @@ struct SettingsView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("Style de verre").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text("Style de surface").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 Picker("Style de verre", selection: $theme.glassStyle) {
                     Text("Auto").tag(GlassStyle.system)
                     Text("Dépoli").tag(GlassStyle.regular)
@@ -104,8 +165,8 @@ struct SettingsView: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("Accentuation").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                HStack(spacing: 12) {
+                Text("Accentuation (100 % synchronisée)").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 10) {
                     ForEach(IOSAccentPreset.allCases) { preset in
                         let selected = theme.accentPreset == preset
                         Button {
@@ -114,23 +175,24 @@ struct SettingsView: View {
                             }
                             IOSHaptics.light()
                         } label: {
-                            VStack(spacing: 4) {
+                            VStack(spacing: 5) {
                                 ZStack {
                                     Circle()
                                         .fill(preset.color)
-                                        .frame(width: 30, height: 30)
+                                        .frame(width: 32, height: 32)
                                     if selected {
                                         Circle()
                                             .strokeBorder(.white, lineWidth: 2.2)
-                                            .frame(width: 30, height: 30)
+                                            .frame(width: 32, height: 32)
                                         Image(systemName: "checkmark")
                                             .font(.caption2.weight(.bold))
-                                            .foregroundStyle(.white)
+                                            .foregroundStyle(preset.onAccent)
                                     }
                                 }
-                                Text(preset.label.components(separatedBy: " ").first ?? preset.label)
-                                    .font(.caption2)
+                                Text(preset.label)
+                                    .font(.caption2.weight(selected ? .semibold : .regular))
                                     .foregroundStyle(selected ? .primary : .secondary)
+                                    .lineLimit(1)
                             }
                             .frame(maxWidth: .infinity)
                         }
@@ -139,9 +201,9 @@ struct SettingsView: View {
                 }
             }
 
-            Toggle("Fond atmosphérique doux", isOn: $theme.ambientBackdropEnabled)
+            Toggle("Halo atmosphérique", isOn: $theme.ambientBackdropEnabled)
                 .font(.subheadline)
-                .tint(theme.accentPreset.color)
+                .tint(theme.accent)
         }
         .padding(14)
         .iosGlassCard()
@@ -149,9 +211,9 @@ struct SettingsView: View {
 
     private var voiceCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label("Voix & Mode Live", systemImage: "waveform.circle.fill")
+            Label("Voix & Live", systemImage: "waveform.circle.fill")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(IOSTheme.secondaryAccent)
+                .foregroundStyle(theme.secondaryAccent)
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("Moteur vocal").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
@@ -168,26 +230,26 @@ struct SettingsView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text("Vitesse de parole").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text("Vitesse").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     Spacer()
                     Text(String(format: "%.2f×", theme.voiceSpeed))
                         .font(.caption.monospacedDigit().weight(.semibold))
                 }
                 Slider(value: $theme.voiceSpeed, in: 0.85...1.25, step: 0.05)
-                    .tint(theme.accentPreset.color)
+                    .tint(theme.accent)
             }
 
-            Toggle("Mode Direct ultra-rapide par défaut", isOn: $theme.voiceDirectMode)
+            Toggle("Mode Direct rapide par défaut", isOn: $theme.voiceDirectMode)
                 .font(.subheadline)
-                .tint(theme.accentPreset.color)
+                .tint(theme.accent)
 
             Toggle("Boucle mains-libres continue", isOn: $theme.voiceContinuousLoop)
                 .font(.subheadline)
-                .tint(theme.accentPreset.color)
+                .tint(theme.accent)
 
-            Toggle("Lire les réponses du chat à voix haute", isOn: $voice.speakReplies)
+            Toggle("Lire les réponses à voix haute", isOn: $voice.speakReplies)
                 .font(.subheadline)
-                .tint(theme.accentPreset.color)
+                .tint(theme.accent)
         }
         .padding(14)
         .iosGlassCard()
@@ -201,14 +263,14 @@ struct SettingsView: View {
                 Spacer()
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(connection.isOnline ? IOSTheme.statusOK : IOSTheme.statusWarn)
+                        .fill(connection.isOnline ? theme.accent : IOSTheme.statusWarn)
                         .frame(width: 7, height: 7)
                     Text(connection.isOnline ? (connection.latencyMs.map { "\($0) ms" } ?? "En ligne") : "Hors ligne")
                         .font(.caption2.weight(.semibold).monospacedDigit())
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 4)
-                .iosGlassPill(tint: connection.isOnline ? IOSTheme.statusOK : IOSTheme.statusWarn)
+                .iosGlassPill(tint: connection.isOnline ? theme.accent : IOSTheme.statusWarn)
             }
 
             VStack(alignment: .leading, spacing: 3) {
@@ -232,6 +294,7 @@ struct SettingsView: View {
                     }
                 }
                 .pickerStyle(.menu)
+                .tint(theme.accent)
             }
 
             HStack(spacing: 10) {
@@ -240,11 +303,12 @@ struct SettingsView: View {
                 } label: {
                     Label("QR / Appairer", systemImage: "qrcode")
                         .font(.caption.weight(.semibold))
+                        .foregroundStyle(theme.accent)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
                 }
                 .buttonStyle(.plain)
-                .iosGlassCard(cornerRadius: 12, tint: theme.accentPreset.color)
+                .iosGlassCard(cornerRadius: 12, tint: theme.accent)
 
                 Button(role: .destructive) {
                     connection.disconnect()
@@ -270,14 +334,14 @@ struct SettingsView: View {
             HStack(spacing: 12) {
                 Image(systemName: "iphone.gen3.radiowaves.left.and.right")
                     .font(.title3)
-                    .foregroundStyle(phoneNode.isConnected ? IOSTheme.statusOK : IOSTheme.statusWarn)
+                    .foregroundStyle(phoneNode.isConnected ? theme.accent : IOSTheme.statusWarn)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Nœud iPhone & Permissions")
+                    Text("Capteurs iPhone & Permissions")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
                     Text(phoneNode.isConnected
                          ? "Connecté · \(phoneNode.capabilities.activeCapabilities.count) outils actifs"
-                         : "Gérer Calendrier, Rappels, Contacts, GPS & Santé")
+                         : "Calendrier, Rappels, Contacts, GPS & Santé")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -288,7 +352,7 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
             .padding(14)
-            .iosGlassCard(cornerRadius: 16)
+            .iosGlassCard(cornerRadius: 18)
         }
         .buttonStyle(.plain)
     }

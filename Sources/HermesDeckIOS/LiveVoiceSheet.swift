@@ -115,7 +115,7 @@ struct LiveVoiceSheet: View {
                             Circle()
                                 .fill(
                                     RadialGradient(
-                                        colors: [orbColor.opacity(0.95), orbColor.opacity(0.55), IOSTheme.secondaryAccent.opacity(0.32)],
+                                        colors: [orbColor.opacity(0.95), orbColor.opacity(0.58), theme.secondaryAccent.opacity(0.38)],
                                         center: .topLeading,
                                         startRadius: 10,
                                         endRadius: 92
@@ -128,7 +128,7 @@ struct LiveVoiceSheet: View {
                                 .overlay {
                                     Image(systemName: orbIcon)
                                         .font(.system(size: 40, weight: .light))
-                                        .foregroundStyle(.white)
+                                        .foregroundStyle(theme.onAccent)
                                 }
                                 .shadow(color: orbColor.opacity(0.45), radius: 22)
                                 .scaleEffect(1.0 + 0.07 * level)
@@ -215,7 +215,7 @@ struct LiveVoiceSheet: View {
                         } label: {
                             Image(systemName: effectiveState == .listening ? "arrow.up" : "mic.fill")
                                 .font(.title2.weight(.semibold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(theme.onAccent)
                                 .frame(width: 74, height: 74)
                                 .background(orbColor, in: Circle())
                                 .shadow(color: orbColor.opacity(0.42), radius: 14)
@@ -230,9 +230,9 @@ struct LiveVoiceSheet: View {
                         } label: {
                             Image(systemName: continuousLoop ? "repeat.circle.fill" : "repeat.circle")
                                 .font(.title2)
-                                .foregroundStyle(continuousLoop ? theme.accentPreset.color : .secondary)
+                                .foregroundStyle(continuousLoop ? theme.accent : .secondary)
                                 .frame(width: 56, height: 56)
-                                .iosGlassCard(cornerRadius: 28, tint: continuousLoop ? theme.accentPreset.color : nil)
+                                .iosGlassCard(cornerRadius: 28, tint: continuousLoop ? theme.accent : nil)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Boucle mains-libres")
@@ -240,7 +240,7 @@ struct LiveVoiceSheet: View {
                     .padding(.bottom, 18)
                 }
             }
-            .navigationTitle("Mode Voix Live")
+            .navigationTitle("Voix Live")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -290,9 +290,9 @@ struct LiveVoiceSheet: View {
     private var orbColor: Color {
         switch effectiveState {
         case .listening: return IOSTheme.statusError
-        case .thinking: return IOSTheme.secondaryAccent
-        case .speaking: return IOSTheme.statusOK
-        case .idle: return theme.accentPreset.color
+        case .thinking: return theme.secondaryAccent
+        case .speaking: return theme.accent
+        case .idle: return theme.accent
         }
     }
 
@@ -309,7 +309,7 @@ struct LiveVoiceSheet: View {
         switch effectiveState {
         case .listening: return "À l'écoute…"
         case .thinking: return "Réponse en cours…"
-        case .speaking: return "Hermes parle…"
+        case .speaking: return "Nova parle…"
         case .idle: return "Touche pour parler"
         }
     }

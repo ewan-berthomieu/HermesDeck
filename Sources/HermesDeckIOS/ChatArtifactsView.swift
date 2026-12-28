@@ -6,6 +6,7 @@ import UIKit
 // MARK: - Rich Markdown Renderer (Prose, Code Blocks, Scrollable Tables & Artifact Cards)
 
 struct MarkdownMessageView: View {
+    @EnvironmentObject private var theme: IOSThemeStore
     let text: String
     var onCopy: ((String) -> Void)? = nil
     var onOpenArtifact: ((String) -> Void)? = nil
@@ -39,7 +40,7 @@ struct MarkdownMessageView: View {
                             } label: {
                                 Label("Copier", systemImage: "doc.on.doc")
                                     .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(IOSTheme.accent)
+                                    .foregroundStyle(theme.accent)
                             }
                             .buttonStyle(.plain)
                         }
@@ -58,7 +59,7 @@ struct MarkdownMessageView: View {
                     .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(IOSTheme.surfaceBorder, lineWidth: 0.6)
+                            .strokeBorder(theme.borderColor(for: .dark), lineWidth: 0.6)
                     )
 
                 case .table(let headers, let rows):
@@ -73,7 +74,7 @@ struct MarkdownMessageView: View {
                                         .frame(minWidth: 96, alignment: .leading)
                                 }
                             }
-                            .background(IOSTheme.accent.opacity(0.14))
+                            .background(theme.accent.opacity(0.14))
 
                             ForEach(Array(rows.enumerated()), id: \.offset) { rIdx, row in
                                 Divider().opacity(0.3)
@@ -92,7 +93,7 @@ struct MarkdownMessageView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(IOSTheme.surfaceBorder, lineWidth: 0.6)
+                                .strokeBorder(theme.borderColor(for: .dark), lineWidth: 0.6)
                         )
                     }
                 }
@@ -106,7 +107,7 @@ struct MarkdownMessageView: View {
                         } label: {
                             HStack(spacing: 8) {
                                 Image(systemName: iconForFile(name))
-                                    .foregroundStyle(IOSTheme.accent)
+                                    .foregroundStyle(theme.accent)
                                 Text(name)
                                     .font(.caption.weight(.semibold).monospaced())
                                     .lineLimit(1)
@@ -117,7 +118,7 @@ struct MarkdownMessageView: View {
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 7)
-                            .background(IOSTheme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .background(theme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }
@@ -146,6 +147,7 @@ struct MarkdownMessageView: View {
 // MARK: - Live Multi-Step Agent Plan Strip
 
 struct AgentPlanStrip: View {
+    @EnvironmentObject private var theme: IOSThemeStore
     let steps: [AgentPlanStepDTO]
     @State private var expanded = false
 
@@ -159,12 +161,12 @@ struct AgentPlanStrip: View {
                 HStack(spacing: 8) {
                     Image(systemName: "checklist")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(IOSTheme.accent)
+                        .foregroundStyle(theme.accent)
                     Text("Plan d'action · \(doneCount)/\(steps.count)")
                         .font(.caption.weight(.semibold))
                     Spacer()
                     ProgressView(value: Double(doneCount), total: Double(max(1, steps.count)))
-                        .tint(IOSTheme.accent)
+                        .tint(theme.accent)
                         .frame(width: 60)
                     Image(systemName: expanded ? "chevron.up" : "chevron.down")
                         .font(.caption2)
@@ -214,6 +216,7 @@ struct AgentPlanStrip: View {
 // MARK: - Artifacts Vault Sheet + Native QuickLook Preview
 
 struct ArtifactsVaultSheet: View {
+    @EnvironmentObject private var theme: IOSThemeStore
     @ObservedObject var connection: ConnectionManager
     @Environment(\.dismiss) private var dismiss
 
@@ -241,7 +244,7 @@ struct ArtifactsVaultSheet: View {
                         } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: "doc.fill")
-                                    .foregroundStyle(IOSTheme.accent)
+                                    .foregroundStyle(theme.accent)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(item.name)
                                         .font(.subheadline.weight(.semibold))

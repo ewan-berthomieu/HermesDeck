@@ -73,11 +73,11 @@ actor UltraMediaCoordinator {
         // Unload Muse Glimmer to free ~24 GB unified RAM
         await unloadGlimmerIfRunning(store: store)
 
-        let dir = CompanionServer.artifactsDirectory()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let stamp = Int(Date().timeIntervalSince1970)
-        let filename = isEdit ? "muse_edit_\(stamp).png" : "muse_ultra_\(stamp).png"
-        let outURL = dir.appendingPathComponent(filename)
+        let outURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hd_media_\(UUID().uuidString).png")
+        defer {
+            try? FileManager.default.removeItem(at: outURL)
+        }
 
         var tmpInputURL: URL?
         defer {
@@ -138,10 +138,14 @@ actor UltraMediaCoordinator {
             return (p.terminationStatus == 0 && FileManager.default.fileExists(atPath: outURL.path), String(errStr.suffix(260)))
         }.value
 
-        if ok, let size = (try? FileManager.default.attributesOfItem(atPath: outURL.path)[.size]) as? Int {
-            let art = ArtifactDTO(name: filename, sizeBytes: size, mimeType: "image/png", modifiedAt: Date(), urlPath: "/api/artifacts/file/\(filename)")
+        if ok, let outData = try? Data(contentsOf: outURL), !outData.isEmpty {
             let modeLabel = isEdit ? "Retouche Ultra" : "Image Ultra"
-            return MediaGenerateResponse(ok: true, artifact: art, message: "\(modeLabel) générée (\(safeWidth)×\(safeHeight)) · Glimmer en pause 2 min")
+            return MediaGenerateResponse(
+                ok: true,
+                artifact: nil,
+                message: "\(modeLabel) générée (\(safeWidth)×\(safeHeight)) · Éphémère · LLM en pause 2 min",
+                imageBase64: outData.base64EncodedString()
+            )
         }
         let msg = errText.isEmpty ? "Échec génération Ultra" : "Erreur Ultra : \(errText)"
         return MediaGenerateResponse(ok: false, artifact: nil, message: msg)

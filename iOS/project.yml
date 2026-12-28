@@ -31,9 +31,9 @@ targets:
     info:
       path: Info.plist
       properties:
-        CFBundleDisplayName: HermesDeck
-        CFBundleShortVersionString: "2.2.0"
-        CFBundleVersion: "8"
+        CFBundleDisplayName: Nova
+        CFBundleShortVersionString: "2.3.0"
+        CFBundleVersion: "9"
         UILaunchScreen: {}
         UIRequiresFullScreen: true
         UIBackgroundModes:
@@ -53,7 +53,7 @@ targets:
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
           NSAllowsLocalNetworking: true
-        NSCameraUsageDescription: "Utilisé pour scanner le QR code d'appairage et envoyer des photos à l'agent Muse Vision."
+        NSCameraUsageDescription: "Utilisé pour scanner le QR code d'appairage et envoyer des photos à l'agent Nova Vision."
         NSPhotoLibraryUsageDescription: "Utilisé pour joindre des images à vos conversations Hermes."
         NSMicrophoneUsageDescription: "Utilisé pour dicter vos messages à Hermes."
         NSSpeechRecognitionUsageDescription: "Utilisé pour la dictée vocale française sur l'appareil."
@@ -69,6 +69,6 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.hermesdeck.ios
         PRODUCT_NAME: HermesDeckIOS
-        MARKETING_VERSION: "2.2.0"
-        CURRENT_PROJECT_VERSION: "8"
+        MARKETING_VERSION: "2.3.0"
+        CURRENT_PROJECT_VERSION: "9"
         CODE_SIGN_STYLE: Automatic

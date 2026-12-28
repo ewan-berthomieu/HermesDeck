@@ -5,6 +5,7 @@ import UIKit
 import UniformTypeIdentifiers
 
 struct ChatView: View {
+    @EnvironmentObject private var theme: IOSThemeStore
     @ObservedObject var chatVM: ChatViewModel
     @ObservedObject var connection: ConnectionManager
     @ObservedObject var voice: VoiceController
@@ -92,7 +93,7 @@ struct ChatView: View {
                         HStack(spacing: 10) {
                             Image(systemName: "arrowshape.turn.up.left.fill")
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(IOSTheme.accent)
+                                .foregroundStyle(theme.accent)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(ctx.title)
                                     .font(.caption.weight(.semibold))
@@ -122,7 +123,7 @@ struct ChatView: View {
                     composerArea
                 }
             }
-            .navigationTitle(chatVM.activeSession?.title ?? "Agent Hermes")
+            .navigationTitle(chatVM.activeSession?.title ?? "Nova")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -232,7 +233,7 @@ struct ChatView: View {
                 .font(.caption2.weight(.semibold))
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
-                .iosGlassPill(tint: connection.isOnline ? IOSTheme.accent : IOSTheme.statusWarn)
+                .iosGlassPill(tint: connection.isOnline ? theme.accent : IOSTheme.statusWarn)
         }
     }
 
@@ -244,7 +245,7 @@ struct ChatView: View {
                         VStack(spacing: 16) {
                             Image(systemName: "sparkles")
                                 .font(.system(size: 38))
-                                .foregroundStyle(IOSTheme.accent)
+                                .foregroundStyle(theme.accent)
                             Text("Prêt sur \(connection.hostName.isEmpty ? "ton Mac" : connection.hostName)")
                                 .font(.title3.weight(.semibold))
                             Text("Pose une question, parle à voix haute ou lance une action rapide.")
@@ -257,14 +258,14 @@ struct ChatView: View {
                                     chatVM.draftText = "Fais-moi un bilan rapide de ma journée, mes rappels et mes priorités."
                                     chatVM.sendMessage(voice: voice)
                                 }
-                                suggestionChip("Mes factures", icon: "doc.text.fill", color: IOSTheme.secondaryAccent) {
+                                suggestionChip("Mes factures", icon: "doc.text.fill", color: theme.secondaryAccent) {
                                     chatVM.draftText = "Résume mes dernières factures et dépenses importantes."
                                     chatVM.sendMessage(voice: voice)
                                 }
-                                suggestionChip("Live Browser", icon: "globe", color: IOSTheme.accent) {
+                                suggestionChip("Live Browser", icon: "globe", color: theme.accent) {
                                     showLiveBrowser = true
                                 }
-                                suggestionChip("Créer une image", icon: "wand.and.stars", color: IOSTheme.gpuColor) {
+                                suggestionChip("Créer une image", icon: "wand.and.stars", color: theme.secondaryAccent) {
                                     showMediaStudio = true
                                 }
                             }
@@ -332,7 +333,7 @@ struct ChatView: View {
                             .font(.subheadline.weight(.semibold))
                             .padding(9)
                     }
-                    .iosGlassPill(tint: IOSTheme.secondaryAccent)
+                    .iosGlassPill(tint: theme.secondaryAccent)
                     .disabled(chatVM.steerText.trimmingCharacters(in: .whitespaces).isEmpty)
 
                     if isSteerFocused {
@@ -443,8 +444,8 @@ struct ChatView: View {
                             .font(.caption2.weight(.bold).monospaced())
                             .padding(.horizontal, 9)
                             .padding(.vertical, 6)
-                            .background(IOSTheme.accent.opacity(0.16), in: Capsule())
-                            .foregroundStyle(IOSTheme.accent)
+                            .background(theme.accent.opacity(0.16), in: Capsule())
+                            .foregroundStyle(theme.accent)
                     }
 
                     Button {
@@ -469,10 +470,10 @@ struct ChatView: View {
                             Text("Live")
                         }
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(IOSTheme.accent)
+                        .foregroundStyle(theme.accent)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
-                        .background(IOSTheme.accent.opacity(0.14), in: Capsule())
+                        .background(theme.accent.opacity(0.14), in: Capsule())
                     }
                     .accessibilityLabel("Mode Voix Live")
 
@@ -498,7 +499,7 @@ struct ChatView: View {
                     } label: {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.system(size: 31))
-                            .foregroundStyle(IOSTheme.accent)
+                            .foregroundStyle(theme.accent)
                     }
                     .disabled(chatVM.isStreaming || (chatVM.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && chatVM.attachedImage == nil))
                 }
@@ -511,7 +512,7 @@ struct ChatView: View {
             }
             .overlay {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(IOSTheme.surfaceBorder, lineWidth: 0.8)
+                    .strokeBorder(theme.borderColor(for: .dark), lineWidth: 0.8)
             }
             .animation(nil, value: chatVM.draftText)
             .padding(.horizontal, 10)
@@ -615,7 +616,7 @@ struct ChatView: View {
                                 Spacer()
                                 if session.id == chatVM.activeSession?.id {
                                     Image(systemName: "checkmark")
-                                        .foregroundStyle(IOSTheme.accent)
+                                        .foregroundStyle(theme.accent)
                                 }
                             }
                         }
@@ -629,7 +630,7 @@ struct ChatView: View {
                     }
                 }
             }
-            .navigationTitle("Sessions Hermes")
+            .navigationTitle("Sessions Nova")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -656,6 +657,7 @@ struct ChatView: View {
 // MARK: - Message Bubble, Thinking Disclosure & Tool Timeline
 
 struct MessageBubbleView: View {
+    @EnvironmentObject private var theme: IOSThemeStore
     let message: HermesMessageDTO
     let isStreaming: Bool
     var onSaveToBrain: ((String) -> Void)? = nil
@@ -701,15 +703,15 @@ struct MessageBubbleView: View {
                         if message.hasImage {
                             Label("Image jointe", systemImage: "photo")
                                 .font(.caption2)
-                                .foregroundStyle(.white.opacity(0.85))
+                                .foregroundStyle(theme.onAccent.opacity(0.85))
                         }
                         Text(message.content)
                             .font(.body)
-                            .foregroundStyle(.white)
+                            .foregroundStyle(theme.onAccent)
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
-                    .background(IOSTheme.accent, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .background(theme.accent, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 } else {
                     if message.content.isEmpty && isStreaming {
                         HStack(spacing: 6) {
@@ -859,6 +861,7 @@ struct ToolCallRow: View {
 }
 
 struct ApprovalBannerCard: View {
+    @EnvironmentObject private var theme: IOSThemeStore
     let approval: HermesApprovalDTO
     var onChoose: (String) -> Void
 
@@ -891,7 +894,7 @@ struct ApprovalBannerCard: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 7)
                     }
-                    .iosGlassPill(tint: choice == "deny" ? IOSTheme.statusError : IOSTheme.accent)
+                    .iosGlassPill(tint: choice == "deny" ? IOSTheme.statusError : theme.accent)
                 }
             }
         }

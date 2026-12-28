@@ -757,5 +757,13 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(decoded.mode, "edit")
         XCTAssertEqual(decoded.tier, "ultra")
         XCTAssertEqual(decoded.imageStrength, 0.65)
+
+        // Ephemeral MediaGenerateResponse round-trip
+        let genResp = MediaGenerateResponse(ok: true, artifact: nil, message: "Éphémère", imageBase64: "iVBORw0KGgo=")
+        let respData = try JSONEncoder().encode(genResp)
+        let decodedResp = try JSONDecoder().decode(MediaGenerateResponse.self, from: respData)
+        XCTAssertTrue(decodedResp.ok)
+        XCTAssertNil(decodedResp.artifact)
+        XCTAssertEqual(decodedResp.imageBase64, "iVBORw0KGgo=")
     }
 }

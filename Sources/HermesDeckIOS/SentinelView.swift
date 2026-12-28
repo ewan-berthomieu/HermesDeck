@@ -2,7 +2,9 @@ import HermesDeckCore
 import SwiftUI
 
 struct SentinelSheet: View {
+    @EnvironmentObject private var theme: IOSThemeStore
     @ObservedObject var connection: ConnectionManager
+    var embedded: Bool = false
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedSection = 0 // 0 = Règles, 1 = Journal
@@ -27,69 +29,95 @@ struct SentinelSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                IOSAmbientBackdrop()
-
-                VStack(spacing: 12) {
-                    Picker("Sentinel", selection: $selectedSection) {
-                        Text("Règles (\(rules.count))").tag(0)
-                        Text("Journal (\(audit.count))").tag(1)
-                    }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-
-                    if let errorMsg {
-                        HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(IOSTheme.statusError)
-                            Text(errorMsg).font(.caption).lineLimit(2)
-                            Spacer()
-                        }
-                        .padding(10)
-                        .iosGlassCard(cornerRadius: 12, tint: IOSTheme.statusError)
-                        .padding(.horizontal, 16)
-                    }
-
-                    if selectedSection == 0 {
-                        kpiFilterBar
-                        rulesScrollView
-                    } else {
-                        auditScrollView
-                    }
+        if embedded {
+            sentinelBody
+                .task { await reload() }
+                .refreshable { await reload() }
+                .sheet(isPresented: $showAddRule) { addRuleSheet.environmentObject(theme) }
+        } else {
+            NavigationStack {
+                ZStack {
+                    IOSAmbientBackdrop()
+                    sentinelBody
                 }
-            }
-            .navigationTitle("Sécurité Sentinel")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Fermer") { dismiss() }
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    HStack(spacing: 10) {
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.16)) {
-                                showTechnicalPatterns.toggle()
+                .navigationTitle("Sécurité Sentinel")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Fermer") { dismiss() }
+                    }
+                    ToolbarItem(placement: .primaryAction) {
+                        HStack(spacing: 10) {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    showTechnicalPatterns.toggle()
+                                }
+                                IOSHaptics.light()
+                            } label: {
+                                Image(systemName: showTechnicalPatterns ? "chevron.left.forwardslash.chevron.right" : "eye")
+                                    .foregroundStyle(showTechnicalPatterns ? theme.accent : .secondary)
                             }
-                            IOSHaptics.light()
-                        } label: {
-                            Image(systemName: showTechnicalPatterns ? "chevron.left.forwardslash.chevron.right" : "eye")
-                                .foregroundStyle(showTechnicalPatterns ? IOSTheme.accent : .secondary)
-                        }
-                        .accessibilityLabel(showTechnicalPatterns ? "Masquer les codes techniques" : "Afficher les codes techniques")
+                            .accessibilityLabel(showTechnicalPatterns ? "Masquer les codes techniques" : "Afficher les codes techniques")
 
-                        Button {
-                            showAddRule = true
-                        } label: {
-                            Image(systemName: "plus")
+                            Button {
+                                showAddRule = true
+                            } label: {
+                                Image(systemName: "plus")
+                            }
+                            .accessibilityLabel("Ajouter une règle")
                         }
-                        .accessibilityLabel("Ajouter une règle")
                     }
                 }
+                .task { await reload() }
+                .refreshable { await reload() }
+                .sheet(isPresented: $showAddRule) { addRuleSheet.environmentObject(theme) }
             }
-            .task { await reload() }
-            .refreshable { await reload() }
-            .sheet(isPresented: $showAddRule) { addRuleSheet }
+        }
+    }
+
+    private var sentinelBody: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 8) {
+                Picker("Sentinel", selection: $selectedSection) {
+                    Text("Règles (\(rules.count))").tag(0)
+                    Text("Journal (\(audit.count))").tag(1)
+                }
+                .pickerStyle(.segmented)
+
+                if embedded {
+                    Button {
+                        showAddRule = true
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(theme.accent)
+                            .frame(width: 34, height: 34)
+                            .iosGlassPill(tint: theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Ajouter une règle")
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, embedded ? 0 : 8)
+
+            if let errorMsg {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(IOSTheme.statusError)
+                    Text(errorMsg).font(.caption).lineLimit(2)
+                    Spacer()
+                }
+                .padding(10)
+                .iosGlassCard(cornerRadius: 12, tint: IOSTheme.statusError)
+                .padding(.horizontal, 16)
+            }
+
+            if selectedSection == 0 {
+                kpiFilterBar
+                rulesScrollView
+            } else {
+                auditScrollView
+            }
         }
     }
 
@@ -381,7 +409,7 @@ struct SentinelSheet: View {
                 .font(.caption.weight(.semibold))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .iosGlassPill(tint: IOSTheme.accent)
+                .iosGlassPill(tint: theme.accent)
         }
         .buttonStyle(.plain)
     }

@@ -2,8 +2,10 @@ import HermesDeckCore
 import SwiftUI
 
 struct MacDeckView: View {
+    @EnvironmentObject private var theme: IOSThemeStore
     @ObservedObject var connection: ConnectionManager
     @ObservedObject var phoneNode: PhoneNodeClient
+    var embedded: Bool = false
     var onAskHermes: ((String) -> Void)? = nil
 
     @State private var snapshot = DeckSnapshotDTO()
@@ -24,88 +26,100 @@ struct MacDeckView: View {
     @State private var errorMsg: String?
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                IOSAmbientBackdrop()
-
-                ScrollView {
-                    VStack(spacing: 14) {
-                        statusHeader
-                        museLocalHubCard
-
-                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                            metricCard("CPU", value: "\(Int(snapshot.cpuPercent))%", sub: "Charge Mac", history: cpuHistory, color: IOSTheme.secondaryAccent, maxVal: 100)
-                            metricCard("GPU", value: "\(Int(snapshot.gpuPercent))%", sub: String(format: "%.1f Go · Cap %d%%", snapshot.gpuMemGB, snapshot.gpuShare), history: gpuHistory, color: IOSTheme.gpuColor, maxVal: 100)
-                            metricCard("RAM unifiée", value: String(format: "%.1f Go", snapshot.ramUsedGB), sub: String(format: "/ %.0f Go", snapshot.ramTotalGB), history: ramHistory, color: IOSTheme.accent, maxVal: max(1, snapshot.ramTotalGB))
-                            metricCard("Decode", value: decodeLabel, sub: snapshot.maxContextLabel, history: decodeHistory, color: IOSTheme.statusOK, maxVal: max(150, (decodeHistory.max() ?? 100) * 1.15))
-                        }
-
-                        inferenceCard
-                        powerCard
-                        phoneNodeCard
-                        controlsCard
-
-                        if let actionFeedback {
-                            Text(actionFeedback)
-                                .font(.caption.weight(.medium))
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 8)
-                                .iosGlassPill(tint: IOSTheme.accent)
-                        }
-
-                        if let errorMsg {
-                            Text(errorMsg)
-                                .font(.caption)
-                                .foregroundStyle(IOSTheme.statusError)
+        if embedded {
+            macDeckContent
+                .navigationTitle("Mon Mac")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            connection.showPairingSheet = true
+                        } label: {
+                            Image(systemName: "qrcode")
+                                .foregroundStyle(theme.accent)
                         }
                     }
-                    .padding(16)
                 }
-                .refreshable {
-                    await fetchSnapshot()
-                }
-            }
-            .navigationTitle("Mac Deck")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        connection.showPairingSheet = true
-                    } label: {
-                        Image(systemName: "qrcode")
+                .task(id: connection.isPaired) {
+                    guard connection.isPaired else { return }
+                    while !Task.isCancelled {
+                        await fetchSnapshot()
+                        try? await Task.sleep(for: .seconds(3))
                     }
                 }
-            }
-            .task(id: connection.isPaired) {
-                guard connection.isPaired else { return }
-                while !Task.isCancelled {
-                    await fetchSnapshot()
-                    try? await Task.sleep(for: .seconds(3))
+                .sheet(isPresented: $showPhoneNodeSheet) {
+                    PhoneNodeSheet(phoneNode: phoneNode, connection: connection)
+                        .environmentObject(theme)
                 }
+        } else {
+            NavigationStack {
+                macDeckContent
+                    .navigationTitle("Mon Mac")
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button {
+                                connection.showPairingSheet = true
+                            } label: {
+                                Image(systemName: "qrcode")
+                                    .foregroundStyle(theme.accent)
+                            }
+                        }
+                    }
+                    .task(id: connection.isPaired) {
+                        guard connection.isPaired else { return }
+                        while !Task.isCancelled {
+                            await fetchSnapshot()
+                            try? await Task.sleep(for: .seconds(3))
+                        }
+                    }
+                    .sheet(isPresented: $showPhoneNodeSheet) {
+                        PhoneNodeSheet(phoneNode: phoneNode, connection: connection)
+                            .environmentObject(theme)
+                    }
             }
-            .sheet(isPresented: $showPhoneNodeSheet) {
-                PhoneNodeSheet(phoneNode: phoneNode, connection: connection)
-            }
-            .sheet(isPresented: $showSentinelSheet) {
-                SentinelSheet(connection: connection)
-            }
-            .sheet(isPresented: $showLiveBrowserSheet) {
-                LiveBrowserSheet(connection: connection)
-            }
-            .sheet(isPresented: $showCoachingSheet) {
-                CoachingHubSheet(connection: connection) { prompt in
-                    if let onAskHermes {
-                        onAskHermes(prompt)
-                    } else {
-                        actionFeedback = "Bilan prêt — ouvre l'onglet Agent"
-                        UIPasteboard.general.string = prompt
+        }
+    }
+
+    private var macDeckContent: some View {
+        ZStack {
+            IOSAmbientBackdrop()
+
+            ScrollView {
+                VStack(spacing: 14) {
+                    statusHeader
+
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                        metricCard("CPU", value: "\(Int(snapshot.cpuPercent))%", sub: "Charge Mac", history: cpuHistory, color: theme.secondaryAccent, maxVal: 100)
+                        metricCard("GPU", value: "\(Int(snapshot.gpuPercent))%", sub: String(format: "%.1f Go · Cap %d%%", snapshot.gpuMemGB, snapshot.gpuShare), history: gpuHistory, color: theme.accent, maxVal: 100)
+                        metricCard("RAM unifiée", value: String(format: "%.1f Go", snapshot.ramUsedGB), sub: String(format: "/ %.0f Go", snapshot.ramTotalGB), history: ramHistory, color: theme.accent, maxVal: max(1, snapshot.ramTotalGB))
+                        metricCard("Decode", value: decodeLabel, sub: snapshot.maxContextLabel, history: decodeHistory, color: theme.secondaryAccent, maxVal: max(150, (decodeHistory.max() ?? 100) * 1.15))
+                    }
+
+                    inferenceCard
+                    powerCard
+                    phoneNodeCard
+                    controlsCard
+
+                    if let actionFeedback {
+                        Text(actionFeedback)
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .iosGlassPill(tint: theme.accent)
+                    }
+
+                    if let errorMsg {
+                        Text(errorMsg)
+                            .font(.caption)
+                            .foregroundStyle(IOSTheme.statusError)
                     }
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
             }
-            .sheet(isPresented: $showArtifactsSheet) {
-                ArtifactsVaultSheet(connection: connection)
-            }
-            .sheet(isPresented: $showMediaSheet) {
-                MediaStudioSheet(connection: connection)
+            .refreshable {
+                await fetchSnapshot()
             }
         }
     }
@@ -115,7 +129,7 @@ struct MacDeckView: View {
             HStack {
                 Label("Suite Muse Locale", systemImage: "sparkles.rectangle.stack.fill")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(IOSTheme.accent)
+                    .foregroundStyle(theme.accent)
                 Spacer()
                 Text("100 % local")
                     .font(.caption2.weight(.semibold))
@@ -125,20 +139,20 @@ struct MacDeckView: View {
             }
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                hubTile("Sentinel", sub: "Règles & Audit", icon: "shield.checkered", color: IOSTheme.accent) {
+                hubTile("Sentinel", sub: "Règles & Audit", icon: "shield.checkered", color: theme.accent) {
                     showSentinelSheet = true
                 }
-                hubTile("Live Browser", sub: "Chromium isolé", icon: "globe", color: IOSTheme.secondaryAccent) {
+                hubTile("Live Browser", sub: "Chromium isolé", icon: "globe", color: theme.secondaryAccent) {
                     showLiveBrowserSheet = true
                 }
                 hubTile("Coaching", sub: "Santé · Budget", icon: "heart.text.square", color: IOSTheme.statusOK) {
                     showCoachingSheet = true
                 }
-                hubTile("Artifacts", sub: "QuickLook & PDF", icon: "doc.richtext", color: IOSTheme.powerColor) {
+                hubTile("Artifacts", sub: "QuickLook & PDF", icon: "doc.richtext", color: theme.secondaryAccent) {
                     showArtifactsSheet = true
                 }
             }
-            hubTile("Studio Média", sub: "Génération d'images locale sur M5 Pro", icon: "wand.and.stars", color: IOSTheme.gpuColor) {
+            hubTile("Studio Média", sub: "Génération d'images locale sur M5 Pro", icon: "wand.and.stars", color: theme.accent) {
                 showMediaSheet = true
             }
         }
@@ -207,29 +221,37 @@ struct MacDeckView: View {
     }
 
     private var statusHeader: some View {
-        HStack {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(theme.accent)
+                    .frame(width: 44, height: 44)
+                Image(systemName: "laptopcomputer")
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(theme.onAccent)
+            }
             VStack(alignment: .leading, spacing: 2) {
-                Text(snapshot.hostName.isEmpty ? (connection.hostName.isEmpty ? "MacBook Pro" : connection.hostName) : snapshot.hostName)
+                Text(connection.isOnline ? (snapshot.thermalWarning ? "Actif · Chaud" : "Prêt · Calme") : "Hors ligne")
                     .font(.headline)
                 Text(snapshot.activeModel.isEmpty ? snapshot.activeEngine : snapshot.activeModel)
-                    .font(.caption.monospaced())
+                    .font(.caption2.monospaced())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             Spacer()
             HStack(spacing: 6) {
                 Circle()
-                    .fill(connection.isOnline ? IOSTheme.statusOK : IOSTheme.statusWarn)
-                    .frame(width: 8, height: 8)
+                    .fill(connection.isOnline ? theme.accent : IOSTheme.statusWarn)
+                    .frame(width: 7, height: 7)
                 Text(connection.isOnline ? (connection.latencyMs.map { "\($0) ms" } ?? "En ligne") : "Hors ligne")
-                    .font(.caption.monospaced())
+                    .font(.caption2.weight(.semibold).monospacedDigit())
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .iosGlassPill(tint: connection.isOnline ? IOSTheme.statusOK : IOSTheme.statusWarn)
+            .iosGlassPill(tint: connection.isOnline ? theme.accent : IOSTheme.statusWarn)
         }
         .padding(14)
-        .iosGlassCard()
+        .iosGlassCard(cornerRadius: 20, tint: theme.accent)
     }
 
     private func metricCard(_ title: String, value: String, sub: String, history: [Double], color: Color, maxVal: Double) -> some View {
@@ -279,7 +301,7 @@ struct MacDeckView: View {
                     Spacer()
                     Text("\(Int(gpuSlider))%")
                         .font(.caption.monospacedDigit().weight(.bold))
-                        .foregroundStyle(IOSTheme.accent)
+                        .foregroundStyle(theme.accent)
                 }
                 Slider(value: $gpuSlider, in: 50...100, step: 5) { editing in
                     isDraggingSlider = editing
@@ -288,7 +310,7 @@ struct MacDeckView: View {
                         Task { await applyGpuShare(val) }
                     }
                 }
-                .tint(IOSTheme.accent)
+                .tint(theme.accent)
             }
         }
         .padding(14)
@@ -309,7 +331,7 @@ struct MacDeckView: View {
             HStack {
                 Label("Énergie & Bypass", systemImage: snapshot.bypassActive ? "powerplug.fill" : "battery.75percent")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(IOSTheme.powerColor)
+                    .foregroundStyle(theme.secondaryAccent)
                 Spacer()
                 Text(snapshot.thermalLabel)
                     .font(.caption2.weight(.semibold))
@@ -326,7 +348,7 @@ struct MacDeckView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            IOSSparkline(values: powerHistory, color: IOSTheme.powerColor)
+            IOSSparkline(values: powerHistory, color: theme.secondaryAccent)
                 .frame(height: 26)
         }
         .padding(14)
@@ -339,11 +361,11 @@ struct MacDeckView: View {
                 actionButton(
                     snapshot.splashUnloaded ? "Charger modèle" : "Décharger",
                     icon: "eject",
-                    tint: IOSTheme.secondaryAccent
+                    tint: theme.secondaryAccent
                 ) {
                     await sendAction("/api/deck/splash/unload")
                 }
-                actionButton("Redémarrer Splash", icon: "arrow.clockwise", tint: IOSTheme.gpuColor) {
+                actionButton("Redémarrer Splash", icon: "arrow.clockwise", tint: theme.accent) {
                     await sendAction("/api/deck/splash/restart")
                 }
             }
@@ -351,7 +373,7 @@ struct MacDeckView: View {
                 actionButton(
                     snapshot.gatewayRunning ? "Pause Gateway" : "Démarrer Gateway",
                     icon: snapshot.gatewayRunning ? "pause.circle" : "play.circle",
-                    tint: IOSTheme.accent
+                    tint: theme.accent
                 ) {
                     await sendAction("/api/deck/gateway/toggle")
                 }

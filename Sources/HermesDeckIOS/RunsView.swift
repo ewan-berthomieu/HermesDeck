@@ -6,6 +6,7 @@ struct RunsView: View {
     @ObservedObject var chatVM: ChatViewModel
     @ObservedObject var connection: ConnectionManager
     @ObservedObject var inbox: NotificationInboxManager
+    var embedded: Bool = false
     var onOpenChat: () -> Void
 
     @State private var selectedSection = 0 // 0 = Alertes, 1 = Runs
@@ -36,72 +37,94 @@ struct RunsView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                IOSAmbientBackdrop()
-
-                VStack(spacing: 12) {
-                    // 3 clickable KPI pills matching Sentinel & Coaching
-                    HStack(spacing: 8) {
-                        kpiTile("Non lues", count: inbox.unreadCount, color: theme.accentPreset.color) {
-                            selectedSection = 0
-                            selectedCategory = "all"
-                        }
-                        kpiTile("En cours", count: activeRunsCount, color: IOSTheme.secondaryAccent) {
-                            selectedSection = 1
-                        }
-                        kpiTile("Actions", count: approvalsCount, color: IOSTheme.statusWarn) {
-                            selectedSection = approvalsCount > 0 ? 0 : 1
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 4)
-
-                    Picker("Section", selection: $selectedSection) {
-                        Text(inbox.unreadCount > 0 ? "Alertes (\(inbox.unreadCount))" : "Alertes").tag(0)
-                        Text("Exécutions (\(chatVM.runs.count))").tag(1)
-                    }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal, 16)
-
-                    if selectedSection == 0 {
-                        categoryStrip
-                        alertsContent
-                    } else {
-                        runsContent
+        if embedded {
+            runsBodyContent
+                .task(id: connection.isPaired) {
+                    if connection.isPaired {
+                        await inbox.refresh(using: connection)
                     }
                 }
-            }
-            .navigationTitle("Activité")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        Task {
-                            await connection.checkHealth()
-                            await inbox.refresh(using: connection)
-                            await chatVM.loadSessions()
-                        }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
+        } else {
+            NavigationStack {
+                ZStack {
+                    IOSAmbientBackdrop()
+                    runsBodyContent
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 8) {
-                        if selectedSection == 0 && inbox.unreadCount > 0 {
-                            Button("Tout lire") {
-                                inbox.markAllRead(using: connection)
-                                IOSHaptics.light()
+                .navigationTitle("Activité")
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            Task {
+                                await connection.checkHealth()
+                                await inbox.refresh(using: connection)
+                                await chatVM.loadSessions()
                             }
-                            .font(.caption.weight(.semibold))
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
                         }
-                        connectionBadge
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        HStack(spacing: 8) {
+                            if selectedSection == 0 && inbox.unreadCount > 0 {
+                                Button("Tout lire") {
+                                    inbox.markAllRead(using: connection)
+                                    IOSHaptics.light()
+                                }
+                                .font(.caption.weight(.semibold))
+                            }
+                            connectionBadge
+                        }
+                    }
+                }
+                .task(id: connection.isPaired) {
+                    if connection.isPaired {
+                        await inbox.refresh(using: connection)
                     }
                 }
             }
-            .task(id: connection.isPaired) {
-                if connection.isPaired {
-                    await inbox.refresh(using: connection)
+        }
+    }
+
+    private var runsBodyContent: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 8) {
+                kpiTile("Non lues", count: inbox.unreadCount, color: theme.accent) {
+                    selectedSection = 0
+                    selectedCategory = "all"
                 }
+                kpiTile("En cours", count: activeRunsCount, color: theme.secondaryAccent) {
+                    selectedSection = 1
+                }
+                kpiTile("Actions", count: approvalsCount, color: IOSTheme.statusWarn) {
+                    selectedSection = approvalsCount > 0 ? 0 : 1
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+
+            HStack(spacing: 8) {
+                Picker("Section", selection: $selectedSection) {
+                    Text(inbox.unreadCount > 0 ? "Alertes (\(inbox.unreadCount))" : "Alertes").tag(0)
+                    Text("Exécutions (\(chatVM.runs.count))").tag(1)
+                }
+                .pickerStyle(.segmented)
+
+                if embedded && selectedSection == 0 && inbox.unreadCount > 0 {
+                    Button("Tout lire") {
+                        inbox.markAllRead(using: connection)
+                        IOSHaptics.light()
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(theme.accent)
+                }
+            }
+            .padding(.horizontal, 16)
+
+            if selectedSection == 0 {
+                categoryStrip
+                alertsContent
+            } else {
+                runsContent
             }
         }
     }
@@ -189,7 +212,7 @@ struct RunsView: View {
     }
 
     private func notificationCard(_ notif: AgentNotificationDTO) -> some View {
-        let style = Self.categoryStyle(notif.category)
+        let style = categoryStyle(notif.category)
         let isExpanded = expandedIds.contains(notif.id)
 
         return VStack(alignment: .leading, spacing: 9) {
@@ -252,7 +275,7 @@ struct RunsView: View {
                         .padding(.vertical, 6)
                 }
                 .buttonStyle(.plain)
-                .iosGlassPill(tint: IOSTheme.secondaryAccent)
+                .iosGlassPill(tint: theme.secondaryAccent)
 
                 Spacer()
 
@@ -368,7 +391,7 @@ struct RunsView: View {
                         .padding(.vertical, 6)
                 }
                 .buttonStyle(.plain)
-                .iosGlassPill(tint: IOSTheme.secondaryAccent)
+                .iosGlassPill(tint: theme.secondaryAccent)
 
                 if run.status == "running" || run.status == "waiting_approval" {
                     Button(role: .destructive) {
@@ -404,17 +427,17 @@ struct RunsView: View {
         .iosGlassPill(tint: connection.isOnline ? IOSTheme.statusOK : IOSTheme.statusError)
     }
 
-    private static func categoryStyle(_ category: String) -> (icon: String, color: Color) {
+    private func categoryStyle(_ category: String) -> (icon: String, color: Color) {
         switch category {
-        case "bourse": return ("chart.line.uptrend.xyaxis", IOSTheme.statusOK)
-        case "mail": return ("envelope.badge", IOSTheme.secondaryAccent)
+        case "bourse": return ("chart.line.uptrend.xyaxis", theme.accent)
+        case "mail": return ("envelope.badge", theme.secondaryAccent)
         case "homelab": return ("server.rack", IOSTheme.statusWarn)
         case "security": return ("shield.lefthalf.filled", IOSTheme.statusError)
-        case "briefing": return ("sun.max.fill", .orange)
-        case "wishlist": return ("tag.fill", .pink)
-        case "imessage": return ("message.fill", .green)
-        case "run": return ("waveform.path.ecg", IOSTheme.statusOK)
-        default: return ("bell.fill", IOSTheme.secondaryAccent)
+        case "briefing": return ("sun.max.fill", theme.accent)
+        case "wishlist": return ("tag.fill", theme.secondaryAccent)
+        case "imessage": return ("message.fill", theme.accent)
+        case "run": return ("waveform.path.ecg", theme.accent)
+        default: return ("bell.fill", theme.secondaryAccent)
         }
     }
 }

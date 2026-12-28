@@ -3,6 +3,7 @@ import HermesDeckCore
 import SwiftUI
 
 struct QRScannerSheet: View {
+    @EnvironmentObject private var theme: IOSThemeStore
     @ObservedObject var connection: ConnectionManager
     @Environment(\.dismiss) private var dismiss
 
@@ -49,7 +50,7 @@ struct QRScannerSheet: View {
             VStack(spacing: 8) {
                 Image(systemName: "qrcode.viewfinder")
                     .font(.system(size: 32, weight: .semibold))
-                    .foregroundStyle(IOSTheme.accent)
+                    .foregroundStyle(theme.accent)
                 Text("Scannez le QR code dans HermesDeck macOS")
                     .font(.headline)
                     .multilineTextAlignment(.center)
@@ -69,7 +70,7 @@ struct QRScannerSheet: View {
                 .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .strokeBorder(IOSTheme.accent.opacity(0.65), lineWidth: 2)
+                        .strokeBorder(theme.accent.opacity(0.65), lineWidth: 2)
                 }
 
                 if busy {
@@ -111,7 +112,7 @@ struct QRScannerSheet: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Label("Tunnel VPN WireGuard", systemImage: "lock.shield")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(IOSTheme.accent)
+                        .foregroundStyle(theme.accent)
                     Text("Utilisez l'adresse affichée dans HermesDeck macOS → Réglages → Compagnon iPhone.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -165,7 +166,7 @@ struct QRScannerSheet: View {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
-                    .background(IOSTheme.accent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .background(theme.accent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .foregroundStyle(.white)
                 }
                 .disabled(busy || manualURL.isEmpty || manualSecret.isEmpty)

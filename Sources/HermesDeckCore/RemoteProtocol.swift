@@ -987,11 +987,13 @@ public struct MediaGenerateResponse: Codable, Equatable, Sendable {
     public var ok: Bool
     public var artifact: ArtifactDTO?
     public var message: String
+    public var imageBase64: String?
 
-    public init(ok: Bool, artifact: ArtifactDTO? = nil, message: String) {
+    public init(ok: Bool, artifact: ArtifactDTO? = nil, message: String, imageBase64: String? = nil) {
         self.ok = ok
         self.artifact = artifact
         self.message = message
+        self.imageBase64 = imageBase64
     }
 }
 

@@ -6,7 +6,9 @@ import UIKit
 // MARK: - Coaching & Vie (KPI Dashboard, scannable en 2 secondes)
 
 struct CoachingHubSheet: View {
+    @EnvironmentObject private var theme: IOSThemeStore
     @ObservedObject var connection: ConnectionManager
+    var embedded: Bool = false
     var onAskHermes: (String) -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -16,181 +18,190 @@ struct CoachingHubSheet: View {
     @State private var copiedHint: String?
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                IOSAmbientBackdrop()
-
-                ScrollView {
-                    VStack(spacing: 14) {
-                        HStack(spacing: 10) {
-                            kpiCard("Activité", value: "\(summary.healthEntries.count)", icon: "figure.walk", color: IOSTheme.statusOK)
-                            kpiCard("Factures", value: "\(summary.invoices.count)", icon: "doc.text.fill", color: IOSTheme.secondaryAccent)
-                            kpiCard("Veille", value: "\(summary.wishlistItems.count)", icon: "tag.fill", color: .pink)
-                        }
-
-                        if let copiedHint {
-                            Label(copiedHint, systemImage: "checkmark.circle.fill")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(IOSTheme.statusOK)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .iosGlassPill(tint: IOSTheme.statusOK)
-                        }
-
-                        Button {
-                            onAskHermes("Fais-moi un bilan court et concret (bullet points) de mon activité récente, de mes factures/budget et de ma veille wishlist.")
-                            dismiss()
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "sparkles")
-                                Text("Bilan express avec Hermes")
-                                    .font(.subheadline.weight(.semibold))
-                                Spacer()
-                                Image(systemName: "arrow.right")
-                                    .font(.caption.weight(.bold))
-                            }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 13)
-                            .background(IOSTheme.accent, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-
-                        VStack(alignment: .leading, spacing: 10) {
-                            sectionHeader("Santé & Activité", icon: "heart.fill", color: IOSTheme.statusOK)
-
-                            if summary.healthEntries.isEmpty {
-                                HStack(spacing: 10) {
-                                    Image(systemName: "figure.run.circle")
-                                        .font(.title2)
-                                        .foregroundStyle(IOSTheme.statusOK.opacity(0.6))
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text("Aucune donnée récente")
-                                            .font(.subheadline.weight(.semibold))
-                                        Text("Active le Raccourci Apple Santé pour synchroniser pas, sommeil et BPM.")
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                            } else {
-                                ForEach(summary.healthEntries.prefix(3)) { m in
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(m.subject).font(.caption.weight(.semibold)).lineLimit(1)
-                                        Text(m.content).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
-                                    }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(9)
-                                    .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                }
-                            }
-
-                            Button {
-                                UIPasteboard.general.string = "\(connection.baseURL)/api/health/sync"
-                                copiedHint = "Lien Apple Santé copié"
-                                IOSHaptics.light()
-                                Task {
-                                    try? await Task.sleep(for: .seconds(2.2))
-                                    if copiedHint == "Lien Apple Santé copié" { copiedHint = nil }
-                                }
-                            } label: {
-                                Label("Raccourci Apple Santé", systemImage: "doc.on.doc")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(IOSTheme.statusOK)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .iosGlassPill(tint: IOSTheme.statusOK)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(14)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .iosGlassCard()
-
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                sectionHeader("Factures & Budget", icon: "doc.text.fill", color: IOSTheme.secondaryAccent)
-                                Spacer()
-                                if summary.invoices.count > 4 {
-                                    Button(showAllInvoices ? "Réduire" : "Tout voir (\(summary.invoices.count))") {
-                                        withAnimation(.easeInOut(duration: 0.18)) { showAllInvoices.toggle() }
-                                    }
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(IOSTheme.secondaryAccent)
-                                }
-                            }
-
-                            if summary.invoices.isEmpty && summary.budgetNotes.isEmpty {
-                                Text("Aucune facture récente trouvée.").font(.caption).foregroundStyle(.secondary)
-                            } else {
-                                let visible = showAllInvoices ? summary.invoices : Array(summary.invoices.prefix(4))
-                                ForEach(visible, id: \.self) { file in
-                                    let fmt = Humanizer.formatInvoiceFilename(file)
-                                    HStack(spacing: 10) {
-                                        Text(fmt.ext)
-                                            .font(.caption2.weight(.bold).monospaced())
-                                            .foregroundStyle(IOSTheme.secondaryAccent)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 4)
-                                            .background(IOSTheme.secondaryAccent.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                        Text(fmt.title).font(.caption.weight(.medium)).lineLimit(1)
-                                        Spacer()
-                                        if !fmt.dateLabel.isEmpty {
-                                            Text(fmt.dateLabel).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        .padding(14)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .iosGlassCard()
-
-                        VStack(alignment: .leading, spacing: 10) {
-                            sectionHeader("Wishlist & Veille", icon: "tag.fill", color: .pink)
-
-                            if summary.wishlistItems.isEmpty && summary.wishlistAlerts.isEmpty {
-                                Text("Aucun produit surveillé actuellement.").font(.caption).foregroundStyle(.secondary)
-                            } else {
-                                ForEach(summary.wishlistItems.prefix(6), id: \.self) { item in
-                                    let parsed = Humanizer.formatWishlistEntry(item)
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(parsed.title).font(.subheadline.weight(.semibold)).lineLimit(2)
-                                        Text(parsed.status)
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(.pink)
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 2)
-                                            .iosGlassPill(tint: .pink)
-                                    }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(10)
-                                    .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                }
-                                ForEach(summary.wishlistAlerts.prefix(3)) { alert in
-                                    HStack(spacing: 8) {
-                                        Image(systemName: "bell.badge.fill").font(.caption).foregroundStyle(.pink)
-                                        Text(alert.title).font(.caption.weight(.medium)).lineLimit(1)
-                                        Spacer()
-                                    }
-                                }
-                            }
-                        }
-                        .padding(14)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .iosGlassCard()
+        if embedded {
+            coachingScroll
+                .task { await load() }
+                .refreshable { await load() }
+        } else {
+            NavigationStack {
+                ZStack {
+                    IOSAmbientBackdrop()
+                    coachingScroll
+                }
+                .navigationTitle("Coaching & Vie")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Fermer") { dismiss() }
                     }
-                    .padding(16)
                 }
+                .task { await load() }
+                .refreshable { await load() }
             }
-            .navigationTitle("Coaching & Vie")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Fermer") { dismiss() }
+        }
+    }
+
+    private var coachingScroll: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                HStack(spacing: 10) {
+                    kpiCard("Activité", value: "\(summary.healthEntries.count)", icon: "figure.walk", color: theme.accent)
+                    kpiCard("Factures", value: "\(summary.invoices.count)", icon: "doc.text.fill", color: theme.secondaryAccent)
+                    kpiCard("Veille", value: "\(summary.wishlistItems.count)", icon: "tag.fill", color: theme.accent)
                 }
+
+                if let copiedHint {
+                    Label(copiedHint, systemImage: "checkmark.circle.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(theme.accent)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .iosGlassPill(tint: theme.accent)
+                }
+
+                Button {
+                    onAskHermes("Fais-moi un bilan court et concret (bullet points) de mon activité récente, de mes factures/budget et de ma veille wishlist.")
+                    if !embedded { dismiss() }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "sparkles")
+                        Text("Bilan express avec Nova")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Image(systemName: "arrow.right")
+                            .font(.caption.weight(.bold))
+                    }
+                    .foregroundStyle(theme.onAccent)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 13)
+                    .background(theme.accent, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    sectionHeader("Santé & Activité", icon: "heart.fill", color: theme.accent)
+
+                    if summary.healthEntries.isEmpty {
+                        HStack(spacing: 10) {
+                            Image(systemName: "figure.run.circle")
+                                .font(.title2)
+                                .foregroundStyle(theme.accent.opacity(0.6))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Aucune donnée récente")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("Active le Raccourci Apple Santé pour synchroniser pas, sommeil et BPM.")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    } else {
+                        ForEach(summary.healthEntries.prefix(3)) { m in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(m.subject).font(.caption.weight(.semibold)).lineLimit(1)
+                                Text(m.content).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(9)
+                            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                    }
+
+                    Button {
+                        UIPasteboard.general.string = "\(connection.baseURL)/api/health/sync"
+                        copiedHint = "Lien Apple Santé copié"
+                        IOSHaptics.light()
+                        Task {
+                            try? await Task.sleep(for: .seconds(2.2))
+                            if copiedHint == "Lien Apple Santé copié" { copiedHint = nil }
+                        }
+                    } label: {
+                        Label("Raccourci Apple Santé", systemImage: "doc.on.doc")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(theme.accent)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .iosGlassPill(tint: theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .iosGlassCard()
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        sectionHeader("Factures & Budget", icon: "doc.text.fill", color: theme.secondaryAccent)
+                        Spacer()
+                        if summary.invoices.count > 4 {
+                            Button(showAllInvoices ? "Réduire" : "Tout voir (\(summary.invoices.count))") {
+                                withAnimation(.easeInOut(duration: 0.18)) { showAllInvoices.toggle() }
+                            }
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(theme.secondaryAccent)
+                        }
+                    }
+
+                    if summary.invoices.isEmpty && summary.budgetNotes.isEmpty {
+                        Text("Aucune facture récente trouvée.").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        let visible = showAllInvoices ? summary.invoices : Array(summary.invoices.prefix(4))
+                        ForEach(visible, id: \.self) { file in
+                            let fmt = Humanizer.formatInvoiceFilename(file)
+                            HStack(spacing: 10) {
+                                Text(fmt.ext)
+                                    .font(.caption2.weight(.bold).monospaced())
+                                    .foregroundStyle(theme.secondaryAccent)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 4)
+                                    .background(theme.secondaryAccent.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                Text(fmt.title).font(.caption.weight(.medium)).lineLimit(1)
+                                Spacer()
+                                if !fmt.dateLabel.isEmpty {
+                                    Text(fmt.dateLabel).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .iosGlassCard()
+
+                VStack(alignment: .leading, spacing: 10) {
+                    sectionHeader("Wishlist & Veille", icon: "tag.fill", color: theme.accent)
+
+                    if summary.wishlistItems.isEmpty && summary.wishlistAlerts.isEmpty {
+                        Text("Aucun produit surveillé actuellement.").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        ForEach(summary.wishlistItems.prefix(6), id: \.self) { item in
+                            let parsed = Humanizer.formatWishlistEntry(item)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(parsed.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                                Text(parsed.status)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(theme.accent)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2)
+                                    .iosGlassPill(tint: theme.accent)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        ForEach(summary.wishlistAlerts.prefix(3)) { alert in
+                            HStack(spacing: 8) {
+                                Image(systemName: "bell.badge.fill").font(.caption).foregroundStyle(theme.accent)
+                                Text(alert.title).font(.caption.weight(.medium)).lineLimit(1)
+                                Spacer()
+                            }
+                        }
+                    }
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .iosGlassCard()
             }
-            .task { await load() }
-            .refreshable { await load() }
+            .padding(16)
         }
     }
 
@@ -222,6 +233,7 @@ struct CoachingHubSheet: View {
 // MARK: - Studio Média (Créer + Retoucher + Mode Ultra Libre Auto-Swap)
 
 struct MediaStudioSheet: View {
+    @EnvironmentObject private var theme: IOSThemeStore
     @ObservedObject var connection: ConnectionManager
     var onAttachImage: ((UIImage) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
@@ -285,6 +297,19 @@ struct MediaStudioSheet: View {
 
                 ScrollView {
                     VStack(spacing: 13) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "clock.badge.xmark")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(theme.accent)
+                            Text("Outil ponctuel · Aucun historique enregistré")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .iosGlassPill(tint: theme.accent)
+
                         Picker("Mode", selection: $mode) {
                             Text("Créer").tag("generate")
                             Text("Retoucher").tag("edit")
@@ -338,11 +363,17 @@ struct MediaStudioSheet: View {
                     .padding(16)
                 }
             }
-            .navigationTitle("Studio Média")
+            .navigationTitle("Studio Photo")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Fermer") { dismiss() }
+                    Button("Fermer & effacer") {
+                        generatedImage = nil
+                        sourceImage = nil
+                        prompt = ""
+                        message = nil
+                        dismiss()
+                    }
                 }
             }
             .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItem, matching: .images)
@@ -409,7 +440,7 @@ struct MediaStudioSheet: View {
 
     private var ultraInfoBanner: some View {
         HStack(spacing: 9) {
-            Image(systemName: "flame.fill").foregroundStyle(IOSTheme.gpuColor)
+            Image(systemName: "flame.fill").foregroundStyle(theme.secondaryAccent)
             Text(status.ultraAvailable
                  ? "Qwen-Image-2.1 8-bit libre · décharge puis relance Glimmer automatiquement"
                  : "Modèle Ultra non encore téléchargé sur le Mac.")
@@ -418,7 +449,7 @@ struct MediaStudioSheet: View {
             Spacer()
         }
         .padding(10)
-        .iosGlassCard(cornerRadius: 14, tint: IOSTheme.gpuColor)
+        .iosGlassCard(cornerRadius: 14, tint: theme.secondaryAccent)
     }
 
     private var sourceImageCard: some View {
@@ -445,7 +476,7 @@ struct MediaStudioSheet: View {
                 VStack(spacing: 8) {
                     Image(systemName: "photo.badge.plus")
                         .font(.largeTitle)
-                        .foregroundStyle(IOSTheme.accent.opacity(0.75))
+                        .foregroundStyle(theme.accent.opacity(0.75))
                     Text("Choisis une photo à retoucher")
                         .font(.caption.weight(.semibold))
                 }
@@ -461,7 +492,7 @@ struct MediaStudioSheet: View {
                         .padding(.vertical, 8)
                 }
                 .buttonStyle(.plain)
-                .iosGlassPill(tint: IOSTheme.secondaryAccent)
+                .iosGlassPill(tint: theme.secondaryAccent)
 
                 Button { showCamera = true } label: {
                     Label("Caméra", systemImage: "camera")
@@ -470,7 +501,7 @@ struct MediaStudioSheet: View {
                         .padding(.vertical, 8)
                 }
                 .buttonStyle(.plain)
-                .iosGlassPill(tint: IOSTheme.accent)
+                .iosGlassPill(tint: theme.accent)
             }
 
             if tier == "fast" {
@@ -484,7 +515,7 @@ struct MediaStudioSheet: View {
                             .font(.caption2.monospacedDigit().weight(.bold))
                     }
                     Slider(value: $editStrength, in: 0.25...0.90, step: 0.05)
-                        .tint(IOSTheme.accent)
+                        .tint(theme.accent)
                 }
             }
         }
@@ -535,7 +566,7 @@ struct MediaStudioSheet: View {
                                     .font(.caption2.weight(.semibold))
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
-                                    .iosGlassPill(tint: IOSTheme.gpuColor)
+                                    .iosGlassPill(tint: theme.secondaryAccent)
                             }
                             .buttonStyle(.plain)
                         }
@@ -553,7 +584,7 @@ struct MediaStudioSheet: View {
                                     .font(.caption2.weight(.semibold))
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
-                                    .iosGlassPill(tint: IOSTheme.gpuColor)
+                                    .iosGlassPill(tint: theme.secondaryAccent)
                             }
                             .buttonStyle(.plain)
                         }
@@ -566,7 +597,7 @@ struct MediaStudioSheet: View {
     }
 
     private var generateActionButton: some View {
-        let tintColor = canRun ? (tier == "ultra" ? IOSTheme.gpuColor : IOSTheme.accent) : Color.secondary.opacity(0.6)
+        let tintColor = canRun ? (tier == "ultra" ? theme.secondaryAccent : theme.accent) : Color.secondary.opacity(0.6)
         let title = generating
             ? (tier == "ultra" ? "Mode Ultra sur M5 Pro…" : "Création sur M5 Pro…")
             : (mode == "edit" ? "Retoucher la photo" : "Générer l'image")
@@ -623,15 +654,32 @@ struct MediaStudioSheet: View {
                         .padding(.vertical, 8)
                 }
                 .buttonStyle(.plain)
-                .iosGlassPill(tint: IOSTheme.gpuColor)
+                .iosGlassPill(tint: theme.secondaryAccent)
 
-                ShareLink(item: Image(uiImage: image), preview: SharePreview("Image HermesDeck", image: Image(uiImage: image))) {
+                Button {
+                    generatedImage = nil
+                    sourceImage = nil
+                    prompt = ""
+                    message = nil
+                    dismiss()
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(IOSTheme.statusError)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 8)
+                }
+                .buttonStyle(.plain)
+                .iosGlassPill(tint: IOSTheme.statusError)
+                .accessibilityLabel("Effacer et fermer")
+
+                ShareLink(item: Image(uiImage: image), preview: SharePreview("Image Nova", image: Image(uiImage: image))) {
                     Image(systemName: "square.and.arrow.up")
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                 }
-                .iosGlassPill(tint: IOSTheme.secondaryAccent)
+                .iosGlassPill(tint: theme.secondaryAccent)
 
                 if let onAttachImage {
                     Button {
@@ -643,7 +691,7 @@ struct MediaStudioSheet: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
-                            .background(IOSTheme.accent, in: Capsule())
+                            .background(theme.accent, in: Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -704,7 +752,10 @@ struct MediaStudioSheet: View {
             ))
             message = res.message
             await refreshStatus()
-            if let art = res.artifact {
+            if let b64 = res.imageBase64, let data = Data(base64Encoded: b64), let img = UIImage(data: data) {
+                generatedImage = img
+                IOSHaptics.success()
+            } else if let art = res.artifact {
                 let data = try await client.downloadArtifactData(name: art.name)
                 generatedImage = UIImage(data: data)
                 IOSHaptics.success()

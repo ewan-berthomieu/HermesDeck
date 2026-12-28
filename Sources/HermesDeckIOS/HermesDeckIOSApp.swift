@@ -21,68 +21,76 @@ struct HermesDeckIOSApp: App {
     @StateObject private var phoneNode = PhoneNodeClient(capabilities: PhoneCapabilities())
     @StateObject private var inbox = NotificationInboxManager()
     @StateObject private var themeStore = IOSThemeStore()
-    @State private var selectedTab = 0
+
+    @State private var selectedTab = 0          // 0 = Direct, 1 = Suivi, 2 = Outils
+    @State private var activitySubTab = 0       // 0 = Activité, 1 = Sécurité, 2 = Routines
+    @State private var openLifeToken = 0        // Deep-link trigger to open Vie & Mémoire
+    @State private var openMacToken = 0         // Deep-link trigger to open Mon Mac
+    @State private var isKeyboardVisible = false
+
+    private var unreadBadge: Int {
+        inbox.unreadCount + (chatVM.pendingApproval != nil ? 1 : 0)
+    }
 
     var body: some Scene {
         WindowGroup {
             ZStack(alignment: .top) {
                 TabView(selection: $selectedTab) {
                     ChatView(chatVM: chatVM, connection: connection, voice: voice)
-                        .tabItem {
-                            Label("Agent", systemImage: "sparkles")
-                        }
+                        .toolbar(.hidden, for: .tabBar)
                         .tag(0)
 
-                    RunsView(chatVM: chatVM, connection: connection, inbox: inbox) {
-                        selectedTab = 0
-                    }
-                    .tabItem {
-                        Label("Activité", systemImage: "bell.badge")
-                    }
-                    .badge(inbox.unreadCount + (chatVM.pendingApproval != nil ? 1 : 0))
+                    ActivityHubView(
+                        selectedSection: $activitySubTab,
+                        chatVM: chatVM,
+                        connection: connection,
+                        inbox: inbox,
+                        phoneNode: phoneNode,
+                        onOpenChat: { selectedTab = 0 }
+                    )
+                    .toolbar(.hidden, for: .tabBar)
                     .tag(1)
 
-                    MacDeckView(connection: connection, phoneNode: phoneNode) { prompt in
-                        chatVM.draftText = prompt
-                        selectedTab = 0
-                        chatVM.sendMessage(voice: voice)
-                    }
-                    .tabItem {
-                        Label("Mac Deck", systemImage: "desktopcomputer")
-                    }
+                    ToolsHubView(
+                        connection: connection,
+                        phoneNode: phoneNode,
+                        voice: voice,
+                        openLifeToken: openLifeToken,
+                        openMacToken: openMacToken,
+                        onAskNova: { prompt in
+                            chatVM.draftText = prompt
+                            selectedTab = 0
+                            chatVM.sendMessage(voice: voice)
+                        }
+                    )
+                    .toolbar(.hidden, for: .tabBar)
                     .tag(2)
-
-                    BrainCronsView(connection: connection, phoneNode: phoneNode)
-                        .tabItem {
-                            Label("Cerveau", systemImage: "brain.head.profile")
-                        }
-                        .tag(3)
-
-                    SettingsView(connection: connection, phoneNode: phoneNode, voice: voice)
-                        .tabItem {
-                            Label("Réglages", systemImage: "slider.horizontal.3")
-                        }
-                        .tag(4)
                 }
-                .tint(themeStore.accentPreset.color)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if !isKeyboardVisible {
+                        NovaFloatingTabBar(selectedTab: $selectedTab, badgeCount: unreadBadge)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
+                .tint(themeStore.accent)
 
                 if chatVM.isStreaming && selectedTab != 0 {
                     Button {
                         selectedTab = 0
                     } label: {
                         HStack(spacing: 8) {
-                            ProgressView().controlSize(.mini).tint(IOSTheme.accent)
-                            Text(chatVM.commentary.isEmpty ? "Hermes travaille en direct…" : chatVM.commentary)
+                            ProgressView().controlSize(.mini).tint(themeStore.accent)
+                            Text(chatVM.commentary.isEmpty ? "Nova travaille en direct…" : chatVM.commentary)
                                 .font(.caption.weight(.semibold))
                                 .lineLimit(1)
                             Spacer()
                             Image(systemName: "arrow.up.right")
                                 .font(.caption2.weight(.bold))
-                                .foregroundStyle(IOSTheme.accent)
+                                .foregroundStyle(themeStore.accent)
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .iosGlassPill(tint: IOSTheme.accent)
+                        .iosGlassPill(tint: themeStore.accent)
                         .padding(.horizontal, 16)
                         .padding(.top, 6)
                     }
@@ -96,7 +104,7 @@ struct HermesDeckIOSApp: App {
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: "bell.badge.fill")
-                                .foregroundStyle(IOSTheme.accent)
+                                .foregroundStyle(themeStore.accent)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(banner.title)
                                     .font(.caption.weight(.bold))
@@ -128,6 +136,13 @@ struct HermesDeckIOSApp: App {
                 }
             }
             .animation(.spring(response: 0.3, dampingFraction: 0.85), value: inbox.activeBanner?.id)
+            .animation(.easeInOut(duration: 0.2), value: isKeyboardVisible)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                isKeyboardVisible = true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                isKeyboardVisible = false
+            }
             .onAppear {
                 chatVM.bind(connection: connection, inbox: inbox)
                 phoneNode.onNotificationReceived = { notif in
@@ -196,6 +211,7 @@ struct HermesDeckIOSApp: App {
             }
             .sheet(isPresented: $connection.showPairingSheet) {
                 QRScannerSheet(connection: connection)
+                    .environmentObject(themeStore)
                     .interactiveDismissDisabled(!connection.isPaired)
             }
             .onOpenURL { url in
@@ -214,12 +230,14 @@ struct HermesDeckIOSApp: App {
         switch host {
         case "run":
             selectedTab = 1
+            activitySubTab = 0
             if let runId = parts.first, !runId.isEmpty {
                 chatVM.reconnectRun(runId: runId)
                 selectedTab = 0
             }
         case "inbox", "alerts", "notifications":
             selectedTab = 1
+            activitySubTab = 0
             if let idStr = parts.first, let id = Int(idStr), let found = inbox.findNotification(id: id) {
                 chatVM.openNotificationForReply(found)
                 selectedTab = 0
@@ -231,8 +249,13 @@ struct HermesDeckIOSApp: App {
             }
         case "deck":
             selectedTab = 2
-        case "brain", "crons":
-            selectedTab = 3
+            openMacToken &+= 1
+        case "brain":
+            selectedTab = 2
+            openLifeToken &+= 1
+        case "crons":
+            selectedTab = 1
+            activitySubTab = 2
         default:
             break
         }

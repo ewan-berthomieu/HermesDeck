@@ -411,7 +411,7 @@ final class CompanionServer: @unchecked Sendable {
             let payload: [String: Any] = [
                 "ok": true,
                 "hostName": CompanionAuth.hostDisplayName(),
-                "version": "3.2.0",
+                "version": "3.3.0",
             ]
             sendJSONObject(conn: conn, status: 200, object: payload, release: release)
             return
@@ -1711,11 +1711,12 @@ final class CompanionServer: @unchecked Sendable {
         guard st.available else {
             return MediaGenerateResponse(ok: false, artifact: nil, message: st.detail)
         }
-        let dir = artifactsDirectory()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let isEdit = (req.mode == "edit") && (req.inputImageBase64?.isEmpty == false)
-        let filename = isEdit ? "muse_edit_\(Int(Date().timeIntervalSince1970)).png" : "muse_\(Int(Date().timeIntervalSince1970)).png"
-        let outURL = dir.appendingPathComponent(filename)
+        let outURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hd_media_\(UUID().uuidString).png")
+        defer {
+            try? FileManager.default.removeItem(at: outURL)
+        }
 
         let safeWidth = max(256, min(1024, (req.width / 16) * 16))
         let safeHeight = max(256, min(1024, (req.height / 16) * 16))
@@ -1796,10 +1797,14 @@ final class CompanionServer: @unchecked Sendable {
             return (success, String(errStr.suffix(240)))
         }.value
 
-        if ok, let size = (try? FileManager.default.attributesOfItem(atPath: outURL.path)[.size]) as? Int {
-            let art = ArtifactDTO(name: filename, sizeBytes: size, mimeType: "image/png", modifiedAt: Date(), urlPath: "/api/artifacts/file/\(filename)")
+        if ok, let outData = try? Data(contentsOf: outURL), !outData.isEmpty {
             let label = isEdit ? "Photo retouchée" : "Image générée"
-            return MediaGenerateResponse(ok: true, artifact: art, message: "\(label) (\(safeWidth)×\(safeHeight))")
+            return MediaGenerateResponse(
+                ok: true,
+                artifact: nil,
+                message: "\(label) (\(safeWidth)×\(safeHeight)) · Éphémère",
+                imageBase64: outData.base64EncodedString()
+            )
         }
         let detail = errText.isEmpty ? "Échec génération locale (\(st.backend))" : "Erreur \(st.backend) : \(errText)"
         return MediaGenerateResponse(ok: false, artifact: nil, message: detail)

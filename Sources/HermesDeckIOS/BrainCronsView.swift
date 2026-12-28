@@ -2,8 +2,12 @@ import HermesDeckCore
 import SwiftUI
 
 struct BrainCronsView: View {
+    @EnvironmentObject private var theme: IOSThemeStore
     @ObservedObject var connection: ConnectionManager
     @ObservedObject var phoneNode: PhoneNodeClient
+    var initialSegment: Int = 0
+    var embeddedBrainOnly: Bool = false
+    var embeddedCronsOnly: Bool = false
 
     @State private var segment = 0
     @State private var stats = BrainStatsDTO()
@@ -23,156 +27,302 @@ struct BrainCronsView: View {
 
     private let kinds = ["all", "fact", "infra", "procedure", "preference", "decision", "error_fix"]
 
+    private var effectiveSegment: Int {
+        if embeddedBrainOnly { return 0 }
+        if embeddedCronsOnly { return 1 }
+        return segment
+    }
+
     var body: some View {
-        NavigationStack {
-            ZStack {
-                IOSAmbientBackdrop()
-
-                VStack(spacing: 10) {
-                    Picker("Section", selection: $segment) {
-                        Text("Cerveau (\(stats.active))").tag(0)
-                        Text("Crons (\(crons.count))").tag(1)
+        if embeddedBrainOnly || embeddedCronsOnly {
+            brainOrCronsBody
+                .onAppear { segment = initialSegment }
+                .alert("Oublier un sujet", isPresented: $showForgetTopicAlert) {
+                    TextField("Mot-clé (ex: ancien budget, test)", text: $forgetTopicQuery)
+                    Button("Oublier", role: .destructive) {
+                        let q = forgetTopicQuery
+                        Task { await forgetTopic(q) }
                     }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 4)
-
-                    if let toast {
-                        Text(toast)
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .iosGlassPill(tint: IOSTheme.accent)
+                    Button("Annuler", role: .cancel) {}
+                } message: {
+                    Text("Archive tous les souvenirs actifs contenant ce mot-clé (non destructif).")
+                }
+                .sheet(isPresented: $showCreateRoutine) {
+                    CreateRoutineSheet { req in
+                        Task { await createRoutine(req) }
                     }
-
-                    if let errorMsg {
-                        Text(errorMsg)
-                            .font(.caption)
-                            .foregroundStyle(IOSTheme.statusError)
-                            .padding(.horizontal, 16)
+                    .environmentObject(theme)
+                }
+                .sheet(isPresented: Binding(
+                    get: { !exportedMarkdown.isEmpty },
+                    set: { if !$0 { exportedMarkdown = "" } }
+                )) {
+                    exportMarkdownSheet
+                }
+                .sheet(isPresented: $showAddSheet) {
+                    AddMemorySheet { req in
+                        Task { await addMemory(req) }
                     }
-
-                    if segment == 0 {
-                        brainContent
-                    } else {
-                        cronsContent
+                    .environmentObject(theme)
+                }
+                .sheet(item: $selectedMemory) { mem in
+                    MemoryDetailSheet(memory: mem) {
+                        Task { await archiveMemory(mem.id) }
+                    } onUpdate: { req in
+                        Task { await updateMemory(mem.id, req: req) }
+                    } onCopied: {
+                        showToast("Souvenir copié")
+                    }
+                    .environmentObject(theme)
+                }
+                .task(id: query) {
+                    guard connection.isPaired else { return }
+                    try? await Task.sleep(for: .milliseconds(300))
+                    if !Task.isCancelled {
+                        await loadMemories()
                     }
                 }
-            }
-            .navigationTitle(segment == 0 ? "Cerveau" : "Automatisations")
-            .toolbar {
-                if segment == 0 {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button {
-                            Task { await triggerIngest() }
-                        } label: {
-                            if ingesting {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "arrow.triangle.2.circlepath")
+                .task(id: connection.isPaired) {
+                    if connection.isPaired {
+                        await reloadAll()
+                    }
+                }
+        } else {
+            NavigationStack {
+                ZStack {
+                    IOSAmbientBackdrop()
+                    brainOrCronsBody
+                }
+                .navigationTitle(segment == 0 ? "Cerveau" : "Automatisations")
+                .toolbar {
+                    if segment == 0 {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button {
+                                Task { await triggerIngest() }
+                            } label: {
+                                if ingesting {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Image(systemName: "arrow.triangle.2.circlepath")
+                                }
+                            }
+                            .accessibilityLabel("Ingérer conversations")
+                        }
+                        ToolbarItem(placement: .topBarTrailing) {
+                            HStack(spacing: 8) {
+                                Menu {
+                                    Button {
+                                        forgetTopicQuery = ""
+                                        showForgetTopicAlert = true
+                                    } label: {
+                                        Label("Oublier un sujet…", systemImage: "eraser.fill")
+                                    }
+                                    Button {
+                                        Task { await prepareExportMarkdown() }
+                                    } label: {
+                                        Label("Exporter Markdown", systemImage: "square.and.arrow.up")
+                                    }
+                                } label: {
+                                    Image(systemName: "ellipsis.circle")
+                                }
+                                Button {
+                                    showAddSheet = true
+                                } label: {
+                                    Image(systemName: "plus")
+                                }
                             }
                         }
-                        .accessibilityLabel("Ingérer conversations")
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        HStack(spacing: 8) {
-                            Menu {
-                                Button {
-                                    forgetTopicQuery = ""
-                                    showForgetTopicAlert = true
-                                } label: {
-                                    Label("Oublier un sujet…", systemImage: "eraser.fill")
-                                }
-                                Button {
-                                    Task { await prepareExportMarkdown() }
-                                } label: {
-                                    Label("Exporter Markdown", systemImage: "square.and.arrow.up")
-                                }
-                            } label: {
-                                Image(systemName: "ellipsis.circle")
-                            }
+                    } else {
+                        ToolbarItem(placement: .topBarTrailing) {
                             Button {
-                                showAddSheet = true
+                                showCreateRoutine = true
                             } label: {
                                 Image(systemName: "plus")
                             }
+                            .accessibilityLabel("Nouvelle routine")
                         }
                     }
-                } else {
-                    ToolbarItem(placement: .topBarTrailing) {
+                }
+                .alert("Oublier un sujet", isPresented: $showForgetTopicAlert) {
+                    TextField("Mot-clé (ex: ancien budget, test)", text: $forgetTopicQuery)
+                    Button("Oublier", role: .destructive) {
+                        let q = forgetTopicQuery
+                        Task { await forgetTopic(q) }
+                    }
+                    Button("Annuler", role: .cancel) {}
+                } message: {
+                    Text("Archive tous les souvenirs actifs contenant ce mot-clé (non destructif).")
+                }
+                .sheet(isPresented: $showCreateRoutine) {
+                    CreateRoutineSheet { req in
+                        Task { await createRoutine(req) }
+                    }
+                    .environmentObject(theme)
+                }
+                .sheet(isPresented: Binding(
+                    get: { !exportedMarkdown.isEmpty },
+                    set: { if !$0 { exportedMarkdown = "" } }
+                )) {
+                    exportMarkdownSheet
+                }
+                .sheet(isPresented: $showAddSheet) {
+                    AddMemorySheet { req in
+                        Task { await addMemory(req) }
+                    }
+                    .environmentObject(theme)
+                }
+                .sheet(item: $selectedMemory) { mem in
+                    MemoryDetailSheet(memory: mem) {
+                        Task { await archiveMemory(mem.id) }
+                    } onUpdate: { req in
+                        Task { await updateMemory(mem.id, req: req) }
+                    } onCopied: {
+                        showToast("Souvenir copié")
+                    }
+                    .environmentObject(theme)
+                }
+                .task(id: query) {
+                    guard connection.isPaired else { return }
+                    try? await Task.sleep(for: .milliseconds(300))
+                    if !Task.isCancelled {
+                        await loadMemories()
+                    }
+                }
+                .task(id: connection.isPaired) {
+                    if connection.isPaired {
+                        await reloadAll()
+                    }
+                }
+            }
+        }
+    }
+
+    private var exportMarkdownSheet: some View {
+        NavigationStack {
+            ScrollView {
+                Text(exportedMarkdown)
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .navigationTitle("Export Cerveau")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Fermer") { exportedMarkdown = "" }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    ShareLink(item: exportedMarkdown)
+                }
+            }
+        }
+    }
+
+    private var brainOrCronsBody: some View {
+        VStack(spacing: 10) {
+            if !embeddedBrainOnly && !embeddedCronsOnly {
+                Picker("Section", selection: $segment) {
+                    Text("Cerveau (\(stats.active))").tag(0)
+                    Text("Crons (\(crons.count))").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+            } else if embeddedBrainOnly {
+                HStack(spacing: 8) {
+                    Text("\(stats.active) souvenirs actifs")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        Task { await triggerIngest() }
+                    } label: {
+                        if ingesting {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Label("Sync", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.caption.weight(.semibold))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(theme.accent)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .iosGlassPill(tint: theme.accent)
+
+                    Menu {
                         Button {
-                            showCreateRoutine = true
+                            forgetTopicQuery = ""
+                            showForgetTopicAlert = true
                         } label: {
-                            Image(systemName: "plus")
+                            Label("Oublier un sujet…", systemImage: "eraser.fill")
                         }
-                        .accessibilityLabel("Nouvelle routine")
-                    }
-                }
-            }
-            .alert("Oublier un sujet", isPresented: $showForgetTopicAlert) {
-                TextField("Mot-clé (ex: ancien budget, test)", text: $forgetTopicQuery)
-                Button("Oublier", role: .destructive) {
-                    let q = forgetTopicQuery
-                    Task { await forgetTopic(q) }
-                }
-                Button("Annuler", role: .cancel) {}
-            } message: {
-                Text("Archive tous les souvenirs actifs contenant ce mot-clé (non destructif).")
-            }
-            .sheet(isPresented: $showCreateRoutine) {
-                CreateRoutineSheet { req in
-                    Task { await createRoutine(req) }
-                }
-            }
-            .sheet(isPresented: Binding(
-                get: { !exportedMarkdown.isEmpty },
-                set: { if !$0 { exportedMarkdown = "" } }
-            )) {
-                NavigationStack {
-                    ScrollView {
-                        Text(exportedMarkdown)
-                            .font(.caption.monospaced())
-                            .textSelection(.enabled)
-                            .padding(16)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .navigationTitle("Export Cerveau")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Fermer") { exportedMarkdown = "" }
+                        Button {
+                            Task { await prepareExportMarkdown() }
+                        } label: {
+                            Label("Exporter Markdown", systemImage: "square.and.arrow.up")
                         }
-                        ToolbarItem(placement: .primaryAction) {
-                            ShareLink(item: exportedMarkdown)
-                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.subheadline)
+                            .foregroundStyle(theme.accent)
                     }
+
+                    Button {
+                        showAddSheet = true
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(theme.onAccent)
+                            .frame(width: 28, height: 28)
+                            .background(theme.accent, in: Circle())
+                    }
+                    .buttonStyle(.plain)
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 2)
+            } else {
+                HStack(spacing: 8) {
+                    Text("\(crons.count) routines configurées")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        showCreateRoutine = true
+                    } label: {
+                        Label("Nouvelle", systemImage: "plus")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(theme.onAccent)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(theme.accent, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 2)
             }
-            .sheet(isPresented: $showAddSheet) {
-                AddMemorySheet { req in
-                    Task { await addMemory(req) }
-                }
+
+            if let toast {
+                Text(toast)
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .iosGlassPill(tint: theme.accent)
             }
-            .sheet(item: $selectedMemory) { mem in
-                MemoryDetailSheet(memory: mem) {
-                    Task { await archiveMemory(mem.id) }
-                } onUpdate: { req in
-                    Task { await updateMemory(mem.id, req: req) }
-                } onCopied: {
-                    showToast("Souvenir copié")
-                }
+
+            if let errorMsg {
+                Text(errorMsg)
+                    .font(.caption)
+                    .foregroundStyle(IOSTheme.statusError)
+                    .padding(.horizontal, 16)
             }
-            .task(id: query) {
-                guard connection.isPaired else { return }
-                try? await Task.sleep(for: .milliseconds(300))
-                if !Task.isCancelled {
-                    await loadMemories()
-                }
-            }
-            .task(id: connection.isPaired) {
-                if connection.isPaired {
-                    await reloadAll()
-                }
+
+            if effectiveSegment == 0 {
+                brainContent
+            } else {
+                cronsContent
             }
         }
     }
@@ -211,7 +361,7 @@ struct BrainCronsView: View {
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 6)
                         }
-                        .iosGlassPill(tint: selectedKind == kind ? IOSTheme.accent : nil)
+                        .iosGlassPill(tint: selectedKind == kind ? theme.accent : nil)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -230,7 +380,7 @@ struct BrainCronsView: View {
                     } label: {
                         HStack {
                             Image(systemName: "iphone.and.arrow.forward")
-                                .foregroundStyle(IOSTheme.secondaryAccent)
+                                .foregroundStyle(theme.secondaryAccent)
                             Text(phoneNode.isSyncingBrain ? "Sync iPhone en cours…" : "Synchroniser iPhone → Cerveau")
                                 .font(.subheadline.weight(.semibold))
                             Spacer()
@@ -244,7 +394,7 @@ struct BrainCronsView: View {
                     } label: {
                         HStack {
                             Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
-                                .foregroundStyle(IOSTheme.accent)
+                                .foregroundStyle(theme.accent)
                             Text(ingesting ? "Ingestion lancée…" : "Ingérer conversations")
                                 .font(.subheadline.weight(.semibold))
                             Spacer()
@@ -265,7 +415,7 @@ struct BrainCronsView: View {
                                         .font(.caption2.weight(.semibold))
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 2)
-                                        .iosGlassPill(tint: IOSTheme.accent)
+                                        .iosGlassPill(tint: theme.accent)
                                     if !mem.subject.isEmpty {
                                         Text(mem.subject)
                                             .font(.subheadline.weight(.semibold))
@@ -342,7 +492,7 @@ struct BrainCronsView: View {
                             .font(.caption.weight(.semibold))
                             .padding(9)
                     }
-                    .iosGlassPill(tint: IOSTheme.accent)
+                    .iosGlassPill(tint: theme.accent)
                     .buttonStyle(.plain)
                     .accessibilityLabel("Exécuter maintenant")
                 }
@@ -541,6 +691,7 @@ struct BrainCronsView: View {
 }
 
 private struct MemoryDetailSheet: View {
+    @EnvironmentObject private var theme: IOSThemeStore
     let memory: BrainMemoryDTO
     var onArchive: () -> Void
     var onUpdate: (BrainMemoryUpdateRequest) -> Void
@@ -582,7 +733,7 @@ private struct MemoryDetailSheet: View {
                                     .padding(.vertical, 12)
                             }
                             .buttonStyle(.borderedProminent)
-                            .tint(IOSTheme.accent)
+                            .tint(theme.accent)
                         }
                     } else {
                         HStack(spacing: 8) {
@@ -590,7 +741,7 @@ private struct MemoryDetailSheet: View {
                                 .font(.caption.weight(.semibold))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 4)
-                                .iosGlassPill(tint: IOSTheme.accent)
+                                .iosGlassPill(tint: theme.accent)
                             Text("Importance \(memory.importance)/10")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -632,7 +783,7 @@ private struct MemoryDetailSheet: View {
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 12)
                             }
-                            .iosGlassCard(cornerRadius: 14, tint: IOSTheme.accent)
+                            .iosGlassCard(cornerRadius: 14, tint: theme.accent)
 
                             Button(role: .destructive) {
                                 onArchive()
