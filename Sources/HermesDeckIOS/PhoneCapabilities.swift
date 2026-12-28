@@ -456,7 +456,7 @@ final class PhoneCapabilities: NSObject, ObservableObject, CLLocationManagerDele
         guard allowedShortcuts.contains(cleaned) else {
             return PhoneNodeInvokeResponse(
                 ok: false,
-                error: "Raccourci '\(cleaned)' non autorisé. Ajoutez-le dans HermesDeck iOS → Mac Deck → Nœud iPhone."
+                error: "Raccourci '\(cleaned)' non autorisé. Ajoutez-le dans MOX → Moi → Réglages → Accès iPhone."
             )
         }
         var comps = URLComponents(string: "shortcuts://run-shortcut")

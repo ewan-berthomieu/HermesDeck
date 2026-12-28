@@ -61,7 +61,7 @@ final class ChatViewModel: ObservableObject {
     func saveMessageToBrain(_ content: String) {
         let cleaned = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty, let client = connection?.client else { return }
-        let title = activeSession?.title ?? "Note Hermes"
+        let title = activeSession?.title ?? "Note MOX"
         Task {
             do {
                 let res = try await client.addBrainMemory(BrainMemoryCreateRequest(

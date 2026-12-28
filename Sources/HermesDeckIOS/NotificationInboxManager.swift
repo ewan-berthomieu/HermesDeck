@@ -107,7 +107,7 @@ final class NotificationInboxManager: ObservableObject {
                 title: "Répondre",
                 options: [.foreground],
                 textInputButtonTitle: "Envoyer",
-                textInputPlaceholder: "Répondre à Hermes…"
+                textInputPlaceholder: "Répondre à MOX…"
             )
             let deepDiveAction = UNNotificationAction(
                 identifier: Self.actionDeepDive,

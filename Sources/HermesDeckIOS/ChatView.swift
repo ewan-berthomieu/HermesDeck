@@ -15,30 +15,10 @@ struct ChatView: View {
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var showCamera = false
     @State private var showLiveVoice = false
-    @State private var showLiveBrowser = false
-    @State private var showArtifacts = false
-    @State private var showMediaStudio = false
     @State private var showFileImporter = false
     @State private var previewArtifactURL: URL?
     @FocusState private var isComposerFocused: Bool
     @FocusState private var isSteerFocused: Bool
-
-    private let efforts = ["low", "medium", "high", "xhigh"]
-
-    private var activePlanSteps: [AgentPlanStepDTO] {
-        guard let last = chatVM.messages.last, last.role == "assistant", !last.toolCalls.isEmpty else {
-            return []
-        }
-        return last.toolCalls.map { tc in
-            let status: String
-            switch tc.status {
-            case .running: status = "running"
-            case .completed: status = "done"
-            case .failed: status = "failed"
-            }
-            return AgentPlanStepDTO(id: tc.id, title: tc.name, status: status)
-        }
-    }
 
     var body: some View {
         NavigationStack {
@@ -51,9 +31,13 @@ struct ChatView: View {
                             chatVM.errorMessage = nil
                             voice.errorMessage = nil
                         }
-                    }
-
-                    if let toast = chatVM.toastMessage {
+                    } else if let ap = chatVM.pendingApproval {
+                        ApprovalBannerCard(approval: ap) { choice in
+                            chatVM.respondApproval(ap, choice: choice)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.top, 8)
+                    } else if let toast = chatVM.toastMessage {
                         Text(toast)
                             .font(.caption.weight(.medium))
                             .padding(.horizontal, 12)
@@ -62,23 +46,11 @@ struct ChatView: View {
                             .padding(.top, 6)
                     }
 
-                    if let ap = chatVM.pendingApproval {
-                        ApprovalBannerCard(approval: ap) { choice in
-                            chatVM.respondApproval(ap, choice: choice)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.top, 8)
-                    }
-
-                    if !activePlanSteps.isEmpty {
-                        AgentPlanStrip(steps: activePlanSteps)
-                    }
-
                     messagesScroll
 
-                    if !chatVM.commentary.isEmpty {
+                    if !chatVM.commentary.isEmpty && chatVM.isStreaming {
                         HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
+                            ProgressView().controlSize(.mini)
                             Text(chatVM.commentary)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -86,7 +58,7 @@ struct ChatView: View {
                             Spacer()
                         }
                         .padding(.horizontal, 16)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, 4)
                     }
 
                     if let ctx = chatVM.pendingReplyContext {
@@ -123,7 +95,7 @@ struct ChatView: View {
                     composerArea
                 }
             }
-            .navigationTitle(chatVM.activeSession?.title ?? "Nova")
+            .navigationTitle(chatVM.activeSession?.title ?? "MOX")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -132,36 +104,15 @@ struct ChatView: View {
                     } label: {
                         Image(systemName: "line.3.horizontal")
                     }
+                    .accessibilityLabel("Conversations")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 8) {
-                        profileMenu
-                        Menu {
-                            Button { showLiveVoice = true } label: {
-                                Label("Mode Voix Live", systemImage: "waveform.circle.fill")
-                            }
-                            Button { showLiveBrowser = true } label: {
-                                Label("Live Browser (isolé)", systemImage: "globe")
-                            }
-                            Button { showArtifacts = true } label: {
-                                Label("Artifacts & QuickLook", systemImage: "doc.richtext")
-                            }
-                            Button { showMediaStudio = true } label: {
-                                Label("Studio Média", systemImage: "wand.and.stars")
-                            }
-                            Divider()
-                            Button { showFileImporter = true } label: {
-                                Label("Importer un document", systemImage: "paperclip")
-                            }
-                        } label: {
-                            Image(systemName: "ellipsis.circle")
-                        }
-                        Button {
-                            Task { await chatVM.createNewSession() }
-                        } label: {
-                            Image(systemName: "square.and.pencil")
-                        }
+                    Button {
+                        Task { await chatVM.createNewSession() }
+                    } label: {
+                        Image(systemName: "square.and.pencil")
                     }
+                    .accessibilityLabel("Nouvelle conversation")
                 }
             }
             .sheet(isPresented: $showSessions) {
@@ -169,17 +120,6 @@ struct ChatView: View {
             }
             .sheet(isPresented: $showLiveVoice) {
                 LiveVoiceSheet(voice: voice, chatVM: chatVM, connection: connection)
-            }
-            .sheet(isPresented: $showLiveBrowser) {
-                LiveBrowserSheet(connection: connection)
-            }
-            .sheet(isPresented: $showArtifacts) {
-                ArtifactsVaultSheet(connection: connection)
-            }
-            .sheet(isPresented: $showMediaStudio) {
-                MediaStudioSheet(connection: connection) { img in
-                    chatVM.attachedImage = img
-                }
             }
             .sheet(item: Binding(
                 get: { previewArtifactURL.map { IdentifiableURL(url: $0) } },
@@ -215,64 +155,51 @@ struct ChatView: View {
         }
     }
 
-    private var profileMenu: some View {
-        Menu {
-            ForEach(connection.availableProfiles, id: \.self) { prof in
-                Button {
-                    connection.setProfile(prof)
-                } label: {
-                    if prof == connection.activeProfile {
-                        Label(prof, systemImage: "checkmark")
-                    } else {
-                        Text(prof)
-                    }
-                }
-            }
-        } label: {
-            Text(connection.activeProfile == "default" ? "Mac" : connection.activeProfile)
-                .font(.caption2.weight(.semibold))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .iosGlassPill(tint: connection.isOnline ? theme.accent : IOSTheme.statusWarn)
-        }
-    }
-
     private var messagesScroll: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 18) {
                     if chatVM.messages.isEmpty {
-                        VStack(spacing: 16) {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 38))
-                                .foregroundStyle(theme.accent)
-                            Text("Prêt sur \(connection.hostName.isEmpty ? "ton Mac" : connection.hostName)")
-                                .font(.title3.weight(.semibold))
-                            Text("Pose une question, parle à voix haute ou lance une action rapide.")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center)
+                        VStack(spacing: 18) {
+                            Spacer(minLength: 48)
 
-                            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                                suggestionChip("Bilan du jour", icon: "sun.max.fill", color: IOSTheme.statusWarn) {
+                            VStack(spacing: 8) {
+                                Text("MOX")
+                                    .font(.system(size: 38, weight: .bold, design: .rounded))
+                                    .tracking(2)
+                                    .foregroundStyle(.primary)
+
+                                HStack(spacing: 6) {
+                                    Circle()
+                                        .fill(connection.isOnline ? IOSTheme.statusOK : IOSTheme.statusWarn)
+                                        .frame(width: 7, height: 7)
+                                    Text(connection.isOnline
+                                         ? (connection.hostName.isEmpty ? "Connecté à ton Mac" : connection.hostName)
+                                         : "Hors ligne")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+
+                            VStack(spacing: 8) {
+                                suggestionPill("Bilan de ma journée") {
                                     chatVM.draftText = "Fais-moi un bilan rapide de ma journée, mes rappels et mes priorités."
                                     chatVM.sendMessage(voice: voice)
                                 }
-                                suggestionChip("Mes factures", icon: "doc.text.fill", color: theme.secondaryAccent) {
+                                suggestionPill("Mes dernières factures") {
                                     chatVM.draftText = "Résume mes dernières factures et dépenses importantes."
                                     chatVM.sendMessage(voice: voice)
                                 }
-                                suggestionChip("Live Browser", icon: "globe", color: theme.accent) {
-                                    showLiveBrowser = true
-                                }
-                                suggestionChip("Créer une image", icon: "wand.and.stars", color: theme.secondaryAccent) {
-                                    showMediaStudio = true
+                                suggestionPill("Mails importants") {
+                                    chatVM.draftText = "Quels sont mes mails urgents ou importants à traiter ?"
+                                    chatVM.sendMessage(voice: voice)
                                 }
                             }
-                            .padding(.top, 6)
+                            .padding(.top, 12)
                         }
-                        .padding(.horizontal, 22)
-                        .padding(.top, 56)
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 28)
+                        .padding(.top, 36)
                     } else {
                         ForEach(chatVM.messages) { msg in
                             MessageBubbleView(
@@ -368,9 +295,9 @@ struct ChatView: View {
                     Image(uiImage: img)
                         .resizable()
                         .scaledToFill()
-                        .frame(width: 56, height: 56)
+                        .frame(width: 52, height: 52)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
-                    Text("Image jointe (Muse Vision)")
+                    Text("Photo jointe")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -395,58 +322,37 @@ struct ChatView: View {
                 .padding(.horizontal, 14)
             }
 
-            VStack(spacing: 8) {
-                TextField("Message à Hermes…", text: $chatVM.draftText, axis: .vertical)
-                    .focused($isComposerFocused)
-                    .lineLimit(1...6)
-                    .textFieldStyle(.plain)
-                    .font(.body)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 4)
-                    .padding(.top, 4)
+            let hasContent = !chatVM.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || chatVM.attachedImage != nil
 
-                HStack(spacing: 10) {
-                    Menu {
-                        Button { showPhotoPicker = true } label: {
-                            Label("Photo depuis la galerie", systemImage: "photo")
-                        }
-                        Button { showCamera = true } label: {
-                            Label("Prendre une photo", systemImage: "camera")
-                        }
-                        Button { showFileImporter = true } label: {
-                            Label("Importer un document", systemImage: "paperclip")
-                        }
-                        Divider()
-                        Button { showMediaStudio = true } label: {
-                            Label("Créer une image (Studio Média)", systemImage: "wand.and.stars")
-                        }
-                        Button { showLiveBrowser = true } label: {
-                            Label("Live Browser isolé", systemImage: "globe")
-                        }
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .frame(width: 32, height: 32)
-                            .background(Color(uiColor: .tertiarySystemFill), in: Circle())
+            HStack(alignment: .bottom, spacing: 8) {
+                Menu {
+                    Button { showPhotoPicker = true } label: {
+                        Label("Photo", systemImage: "photo")
                     }
-                    .accessibilityLabel("Ajouter")
+                    Button { showCamera = true } label: {
+                        Label("Caméra", systemImage: "camera")
+                    }
+                    Button { showFileImporter = true } label: {
+                        Label("Importer un document", systemImage: "paperclip")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 34, height: 34)
+                        .background(Color(uiColor: .tertiarySystemFill), in: Circle())
+                }
+                .accessibilityLabel("Ajouter")
 
-                    Menu {
-                        Picker("Effort", selection: $chatVM.reasoningEffort) {
-                            ForEach(efforts, id: \.self) { eff in
-                                Text(eff.uppercased()).tag(eff)
-                            }
-                        }
-                    } label: {
-                        Text(chatVM.reasoningEffort.uppercased())
-                            .font(.caption2.weight(.bold).monospaced())
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 6)
-                            .background(theme.accent.opacity(0.16), in: Capsule())
-                            .foregroundStyle(theme.accent)
-                    }
+                HStack(alignment: .bottom, spacing: 6) {
+                    TextField("Écrire à MOX…", text: $chatVM.draftText, axis: .vertical)
+                        .focused($isComposerFocused)
+                        .lineLimit(1...6)
+                        .textFieldStyle(.plain)
+                        .font(.body)
+                        .padding(.leading, 12)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
 
                     Button {
                         voice.toggleRecording { text in
@@ -454,69 +360,68 @@ struct ChatView: View {
                         }
                     } label: {
                         Image(systemName: voice.isRecording ? "mic.fill" : "mic")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(voice.isRecording ? .white : .secondary)
-                            .frame(width: 32, height: 32)
-                            .background(voice.isRecording ? IOSTheme.statusError : Color(uiColor: .tertiarySystemFill), in: Circle())
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(voice.isRecording ? IOSTheme.statusError : .secondary)
+                            .frame(width: 30, height: 30)
                     }
+                    .padding(.trailing, 4)
+                    .padding(.bottom, 3)
                     .accessibilityLabel("Dicter")
+                }
+                .background {
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.7)
+                }
+                .animation(nil, value: chatVM.draftText)
 
+                if isComposerFocused && hasContent {
                     Button {
                         isComposerFocused = false
-                        showLiveVoice = true
                     } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "waveform")
-                            Text("Live")
-                        }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(theme.accent)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(theme.accent.opacity(0.14), in: Capsule())
+                        Image(systemName: "keyboard.chevron.compact.down")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 34, height: 34)
+                            .background(Color(uiColor: .tertiarySystemFill), in: Circle())
                     }
-                    .accessibilityLabel("Mode Voix Live")
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Fermer le clavier")
+                }
 
-                    Spacer()
-
-                    if isComposerFocused {
-                        Button {
-                            isComposerFocused = false
-                        } label: {
-                            Image(systemName: "keyboard.chevron.compact.down")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 32, height: 32)
-                                .background(Color(uiColor: .tertiarySystemFill), in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Fermer le clavier")
-                    }
-
+                if hasContent || chatVM.isStreaming {
                     Button {
                         isComposerFocused = false
                         chatVM.sendMessage(voice: voice)
                     } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 31))
-                            .foregroundStyle(theme.accent)
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(theme.onAccent)
+                            .frame(width: 34, height: 34)
+                            .background(chatVM.isStreaming ? theme.accent.opacity(0.45) : theme.accent, in: Circle())
                     }
-                    .disabled(chatVM.isStreaming || (chatVM.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && chatVM.attachedImage == nil))
+                    .disabled(chatVM.isStreaming)
+                    .accessibilityLabel("Envoyer")
+                } else {
+                    Button {
+                        isComposerFocused = false
+                        showLiveVoice = true
+                    } label: {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(theme.onAccent)
+                            .frame(width: 34, height: 34)
+                            .background(theme.accent, in: Circle())
+                    }
+                    .accessibilityLabel("Mode Voix Live")
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .fill(.ultraThinMaterial)
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(theme.borderColor(for: .dark), lineWidth: 0.8)
-            }
-            .animation(nil, value: chatVM.draftText)
-            .padding(.horizontal, 10)
             .padding(.bottom, 8)
+            .padding(.top, 2)
         }
         .background(.clear)
     }
@@ -529,7 +434,7 @@ struct ChatView: View {
             try data.write(to: local, options: .atomic)
             previewArtifactURL = local
         } catch {
-            chatVM.showToast("Fichier non disponible dans Artifacts")
+            chatVM.showToast("Fichier non disponible")
         }
     }
 
@@ -541,7 +446,7 @@ struct ChatView: View {
             let data = try Data(contentsOf: url)
             let uploaded = try await client.uploadArtifact(filename: url.lastPathComponent, data: data)
             chatVM.draftText = (chatVM.draftText.isEmpty ? "" : chatVM.draftText + "\n") + "Analyse le fichier \(uploaded.name)"
-            chatVM.showToast("Artifact importé : \(uploaded.name)")
+            chatVM.showToast("Document importé : \(uploaded.name)")
             IOSHaptics.success()
         } catch {
             chatVM.errorMessage = error.localizedDescription
@@ -549,21 +454,19 @@ struct ChatView: View {
         }
     }
 
-    private func suggestionChip(_ title: String, icon: String, color: Color, action: @escaping () -> Void) -> some View {
+    private func suggestionPill(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: icon)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(color)
-                    .frame(width: 26, height: 26)
-                    .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            HStack {
                 Text(title)
-                    .font(.caption.weight(.semibold))
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
+                Spacer()
+                Image(systemName: "arrow.up.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
             }
-            .padding(10)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
             .iosGlassCard(cornerRadius: 14)
         }
         .buttonStyle(.plain)
@@ -630,7 +533,7 @@ struct ChatView: View {
                     }
                 }
             }
-            .navigationTitle("Sessions Nova")
+            .navigationTitle("Conversations")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -664,12 +567,17 @@ struct MessageBubbleView: View {
     var onCopied: ((String) -> Void)? = nil
     var onOpenArtifact: ((String) -> Void)? = nil
     @State private var showThinking = false
+    @State private var showCompletedTools = false
 
     private var isUser: Bool { message.role == "user" }
 
+    private var shouldGroupTools: Bool {
+        !isStreaming && message.toolCalls.count > 1 && message.toolCalls.allSatisfy { $0.status == .completed }
+    }
+
     var body: some View {
         HStack {
-            if isUser { Spacer(minLength: 42) }
+            if isUser { Spacer(minLength: 48) }
 
             VStack(alignment: isUser ? .trailing : .leading, spacing: 8) {
                 if !isUser && !message.reasoning.isEmpty {
@@ -681,27 +589,41 @@ struct MessageBubbleView: View {
                             .padding(.top, 4)
                     } label: {
                         Label("Réflexion", systemImage: "brain.head.profile")
-                            .font(.caption.weight(.semibold))
+                            .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
                     }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .iosGlassCard(cornerRadius: 12)
+                    .padding(.vertical, 2)
                 }
 
                 if !isUser && !message.toolCalls.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(message.toolCalls) { tool in
-                            ToolCallRow(tool: tool)
+                    if shouldGroupTools {
+                        DisclosureGroup(isExpanded: $showCompletedTools) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(message.toolCalls) { tool in
+                                    ToolCallRow(tool: tool)
+                                }
+                            }
+                            .padding(.top, 4)
+                        } label: {
+                            Label("\(message.toolCalls.count) actions effectuées", systemImage: "checkmark.circle.fill")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
                         }
+                        .tint(.secondary)
+                    } else {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(message.toolCalls) { tool in
+                                ToolCallRow(tool: tool)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
                 if isUser {
                     VStack(alignment: .trailing, spacing: 4) {
                         if message.hasImage {
-                            Label("Image jointe", systemImage: "photo")
+                            Label("Photo jointe", systemImage: "photo")
                                 .font(.caption2)
                                 .foregroundStyle(theme.onAccent.opacity(0.85))
                         }
@@ -709,26 +631,23 @@ struct MessageBubbleView: View {
                             .font(.body)
                             .foregroundStyle(theme.onAccent)
                     }
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, 15)
                     .padding(.vertical, 10)
-                    .background(theme.accent, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .background(theme.accent, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 } else {
                     if message.content.isEmpty && isStreaming {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
-                            Text("Génération…").font(.caption).foregroundStyle(.secondary)
+                            Text("Réflexion…").font(.caption).foregroundStyle(.secondary)
                         }
-                        .padding(12)
-                        .iosGlassCard(cornerRadius: 16)
+                        .padding(.vertical, 6)
                     } else if !message.content.isEmpty {
                         MarkdownMessageView(
                             text: message.content,
                             onCopy: { msg in onCopied?(msg) },
                             onOpenArtifact: onOpenArtifact
                         )
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .iosGlassCard(cornerRadius: 18)
+                        .padding(.vertical, 2)
                         .contextMenu {
                             Button {
                                 UIPasteboard.general.string = message.content
@@ -740,7 +659,7 @@ struct MessageBubbleView: View {
                             Button {
                                 onSaveToBrain?(message.content)
                             } label: {
-                                Label("Sauver dans le Cerveau", systemImage: "brain.head.profile")
+                                Label("Mémoriser", systemImage: "brain.head.profile")
                             }
                         }
                     }
@@ -748,7 +667,7 @@ struct MessageBubbleView: View {
             }
             .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
 
-            if !isUser { Spacer(minLength: 24) }
+            if !isUser { Spacer(minLength: 18) }
         }
     }
 

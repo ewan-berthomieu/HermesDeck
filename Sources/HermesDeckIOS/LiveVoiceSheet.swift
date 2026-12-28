@@ -309,7 +309,7 @@ struct LiveVoiceSheet: View {
         switch effectiveState {
         case .listening: return "À l'écoute…"
         case .thinking: return "Réponse en cours…"
-        case .speaking: return "Nova parle…"
+        case .speaking: return "MOX parle…"
         case .idle: return "Touche pour parler"
         }
     }

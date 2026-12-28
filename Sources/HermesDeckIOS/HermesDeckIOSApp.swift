@@ -22,11 +22,11 @@ struct HermesDeckIOSApp: App {
     @StateObject private var inbox = NotificationInboxManager()
     @StateObject private var themeStore = IOSThemeStore()
 
-    @State private var selectedTab = 0          // 0 = Direct, 1 = Suivi, 2 = Outils
-    @State private var activitySubTab = 0       // 0 = Activité, 1 = Sécurité, 2 = Routines
+    @State private var selectedTab = 0          // 0 = MOX, 1 = Inbox, 2 = Moi
     @State private var openLifeToken = 0        // Deep-link trigger to open Vie & Mémoire
     @State private var openMacToken = 0         // Deep-link trigger to open Mon Mac
-    @State private var isKeyboardVisible = false
+    @State private var openSecurityToken = 0    // Deep-link trigger to open Sécurité
+    @State private var openRoutinesToken = 0    // Deep-link trigger to open Routines
 
     private var unreadBadge: Int {
         inbox.unreadCount + (chatVM.pendingApproval != nil ? 1 : 0)
@@ -37,40 +37,43 @@ struct HermesDeckIOSApp: App {
             ZStack(alignment: .top) {
                 TabView(selection: $selectedTab) {
                     ChatView(chatVM: chatVM, connection: connection, voice: voice)
-                        .toolbar(.hidden, for: .tabBar)
+                        .tabItem {
+                            Label("MOX", systemImage: "bubble.left.and.bubble.right.fill")
+                        }
                         .tag(0)
 
-                    ActivityHubView(
-                        selectedSection: $activitySubTab,
+                    RunsView(
                         chatVM: chatVM,
                         connection: connection,
                         inbox: inbox,
-                        phoneNode: phoneNode,
+                        embedded: false,
                         onOpenChat: { selectedTab = 0 }
                     )
-                    .toolbar(.hidden, for: .tabBar)
+                    .tabItem {
+                        Label("Inbox", systemImage: "tray.fill")
+                    }
+                    .badge(unreadBadge)
                     .tag(1)
 
-                    ToolsHubView(
+                    MeHubView(
                         connection: connection,
                         phoneNode: phoneNode,
                         voice: voice,
+                        chatVM: chatVM,
                         openLifeToken: openLifeToken,
                         openMacToken: openMacToken,
-                        onAskNova: { prompt in
+                        openSecurityToken: openSecurityToken,
+                        openRoutinesToken: openRoutinesToken,
+                        onAskMox: { prompt in
                             chatVM.draftText = prompt
                             selectedTab = 0
                             chatVM.sendMessage(voice: voice)
                         }
                     )
-                    .toolbar(.hidden, for: .tabBar)
-                    .tag(2)
-                }
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if !isKeyboardVisible {
-                        NovaFloatingTabBar(selectedTab: $selectedTab, badgeCount: unreadBadge)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .tabItem {
+                        Label("Moi", systemImage: "person.crop.circle.fill")
                     }
+                    .tag(2)
                 }
                 .tint(themeStore.accent)
 
@@ -80,7 +83,7 @@ struct HermesDeckIOSApp: App {
                     } label: {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.mini).tint(themeStore.accent)
-                            Text(chatVM.commentary.isEmpty ? "Nova travaille en direct…" : chatVM.commentary)
+                            Text(chatVM.commentary.isEmpty ? "MOX travaille…" : chatVM.commentary)
                                 .font(.caption.weight(.semibold))
                                 .lineLimit(1)
                             Spacer()
@@ -136,14 +139,8 @@ struct HermesDeckIOSApp: App {
                 }
             }
             .animation(.spring(response: 0.3, dampingFraction: 0.85), value: inbox.activeBanner?.id)
-            .animation(.easeInOut(duration: 0.2), value: isKeyboardVisible)
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-                isKeyboardVisible = true
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-                isKeyboardVisible = false
-            }
             .onAppear {
+                chatVM.reasoningEffort = themeStore.defaultReasoningEffort
                 chatVM.bind(connection: connection, inbox: inbox)
                 phoneNode.onNotificationReceived = { notif in
                     inbox.handleLiveNotification(notif)
@@ -170,6 +167,9 @@ struct HermesDeckIOSApp: App {
                     await inbox.refresh(using: connection)
                     await chatVM.loadSessionsIfNeeded()
                 }
+            }
+            .onChange(of: themeStore.defaultReasoningEffort) { _, newEffort in
+                chatVM.reasoningEffort = newEffort
             }
             .onChange(of: connection.activeProfile) { _, _ in
                 if connection.isPaired {
@@ -230,14 +230,12 @@ struct HermesDeckIOSApp: App {
         switch host {
         case "run":
             selectedTab = 1
-            activitySubTab = 0
             if let runId = parts.first, !runId.isEmpty {
                 chatVM.reconnectRun(runId: runId)
                 selectedTab = 0
             }
         case "inbox", "alerts", "notifications":
             selectedTab = 1
-            activitySubTab = 0
             if let idStr = parts.first, let id = Int(idStr), let found = inbox.findNotification(id: id) {
                 chatVM.openNotificationForReply(found)
                 selectedTab = 0
@@ -254,8 +252,11 @@ struct HermesDeckIOSApp: App {
             selectedTab = 2
             openLifeToken &+= 1
         case "crons":
-            selectedTab = 1
-            activitySubTab = 2
+            selectedTab = 2
+            openRoutinesToken &+= 1
+        case "security", "sentinel":
+            selectedTab = 2
+            openSecurityToken &+= 1
         default:
             break
         }

@@ -50,29 +50,28 @@ struct RunsView: View {
                     IOSAmbientBackdrop()
                     runsBodyContent
                 }
-                .navigationTitle("Activité")
+                .navigationTitle("Inbox")
                 .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button {
-                            Task {
-                                await connection.checkHealth()
-                                await inbox.refresh(using: connection)
-                                await chatVM.loadSessions()
-                            }
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
-                        }
-                    }
                     ToolbarItem(placement: .topBarTrailing) {
-                        HStack(spacing: 8) {
+                        HStack(spacing: 12) {
                             if selectedSection == 0 && inbox.unreadCount > 0 {
                                 Button("Tout lire") {
                                     inbox.markAllRead(using: connection)
                                     IOSHaptics.light()
                                 }
-                                .font(.caption.weight(.semibold))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(theme.accent)
                             }
-                            connectionBadge
+                            Button {
+                                Task {
+                                    await connection.checkHealth()
+                                    await inbox.refresh(using: connection)
+                                    await chatVM.loadSessions()
+                                }
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                            .accessibilityLabel("Actualiser")
                         }
                     }
                 }
@@ -87,66 +86,23 @@ struct RunsView: View {
 
     private var runsBodyContent: some View {
         VStack(spacing: 12) {
-            HStack(spacing: 8) {
-                kpiTile("Non lues", count: inbox.unreadCount, color: theme.accent) {
-                    selectedSection = 0
-                    selectedCategory = "all"
-                }
-                kpiTile("En cours", count: activeRunsCount, color: theme.secondaryAccent) {
-                    selectedSection = 1
-                }
-                kpiTile("Actions", count: approvalsCount, color: IOSTheme.statusWarn) {
-                    selectedSection = approvalsCount > 0 ? 0 : 1
-                }
+            Picker("Section", selection: $selectedSection) {
+                Text(inbox.unreadCount > 0 ? "Alertes (\(inbox.unreadCount))" : "Alertes").tag(0)
+                Text("En cours (\(activeRunsCount))").tag(1)
             }
+            .pickerStyle(.segmented)
             .padding(.horizontal, 16)
             .padding(.top, 4)
 
-            HStack(spacing: 8) {
-                Picker("Section", selection: $selectedSection) {
-                    Text(inbox.unreadCount > 0 ? "Alertes (\(inbox.unreadCount))" : "Alertes").tag(0)
-                    Text("Exécutions (\(chatVM.runs.count))").tag(1)
-                }
-                .pickerStyle(.segmented)
-
-                if embedded && selectedSection == 0 && inbox.unreadCount > 0 {
-                    Button("Tout lire") {
-                        inbox.markAllRead(using: connection)
-                        IOSHaptics.light()
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(theme.accent)
-                }
-            }
-            .padding(.horizontal, 16)
-
             if selectedSection == 0 {
-                categoryStrip
+                if inbox.notifications.count > 6 {
+                    categoryStrip
+                }
                 alertsContent
             } else {
                 runsContent
             }
         }
-    }
-
-    private func kpiTile(_ title: String, count: Int, color: Color, action: @escaping () -> Void) -> some View {
-        Button(action: {
-            withAnimation(.easeInOut(duration: 0.16)) { action() }
-            IOSHaptics.light()
-        }) {
-            VStack(spacing: 2) {
-                Text("\(count)")
-                    .font(.headline.weight(.bold).monospacedDigit())
-                    .foregroundStyle(color)
-                Text(title)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .iosGlassCard(cornerRadius: 14)
-        }
-        .buttonStyle(.plain)
     }
 
     private var categoryStrip: some View {
@@ -252,51 +208,55 @@ struct RunsView: View {
                     inbox.markRead(notif, using: connection)
                 }
 
-            HStack(spacing: 7) {
+            HStack(spacing: 10) {
                 Button {
                     chatVM.openNotificationForReply(notif)
                     onOpenChat()
                 } label: {
-                    Label(notif.sessionId != nil ? "Ouvrir" : "Répondre", systemImage: notif.sessionId != nil ? "bubble.left.and.bubble.right" : "arrowshape.turn.up.left")
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 6)
+                    Text(notif.sessionId != nil ? "Ouvrir" : "Répondre")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(theme.onAccent)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(theme.accent, in: Capsule())
                 }
                 .buttonStyle(.plain)
-                .iosGlassPill(tint: theme.accentPreset.color)
-
-                Button {
-                    chatVM.deepDiveNotification(notif)
-                    onOpenChat()
-                } label: {
-                    Label("Approfondir", systemImage: "sparkles")
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 6)
-                }
-                .buttonStyle(.plain)
-                .iosGlassPill(tint: theme.secondaryAccent)
 
                 Spacer()
 
-                Button(role: .destructive) {
+                Button {
                     withAnimation(.easeOut(duration: 0.18)) {
                         inbox.archive(notif, using: connection)
                     }
                     IOSHaptics.light()
                 } label: {
-                    Image(systemName: "archivebox")
-                        .font(.caption.weight(.semibold))
+                    Label("Archiver", systemImage: "archivebox")
+                        .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
-                        .padding(6)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Archiver")
             }
         }
-        .padding(12)
+        .padding(14)
         .iosGlassCard(cornerRadius: 16)
-        .opacity(notif.status == "read" ? 0.88 : 1.0)
+        .opacity(notif.status == "read" ? 0.85 : 1.0)
+        .contextMenu {
+            Button {
+                chatVM.deepDiveNotification(notif)
+                onOpenChat()
+            } label: {
+                Label("Approfondir avec MOX", systemImage: "sparkles")
+            }
+            Button(role: .destructive) {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    inbox.archive(notif, using: connection)
+                }
+            } label: {
+                Label("Archiver", systemImage: "archivebox")
+            }
+        }
     }
 
     // MARK: - Exécutions (humanisées)

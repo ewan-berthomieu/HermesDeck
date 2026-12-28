@@ -4,8 +4,8 @@ import HermesDeckCore
 
 /// Configurable directly on the iPhone 17 Pro Action Button, Siri, and Apple Shortcuts.
 struct AskHermesIntent: AppIntent {
-    static let title: LocalizedStringResource = "Demander à Hermes"
-    static let description = IntentDescription("Envoie une question à votre agent Hermes local sur le Mac et retourne sa réponse.")
+    static let title: LocalizedStringResource = "Demander à MOX"
+    static let description = IntentDescription("Envoie une question à MOX sur votre Mac et retourne sa réponse.")
     static let openAppWhenRun: Bool = false
 
     @Parameter(title: "Question")
@@ -13,7 +13,7 @@ struct AskHermesIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         guard let (client, _) = await HermesIntentHelper.makeReachableClient() else {
-            return .result(dialog: "HermesDeck n'est pas joignable. Ouvrez l'app ou activez WireGuard.")
+            return .result(dialog: "MOX n'est pas joignable. Ouvrez l'app ou activez WireGuard.")
         }
         let session = try await client.createSession(title: "Action Button")
         let runId = try await client.startRun(sessionId: session.id, input: prompt, reasoningEffort: "low")
@@ -38,12 +38,12 @@ struct AskHermesIntent: AppIntent {
             }
         }
         let trimmed = reply.trimmingCharacters(in: .whitespacesAndNewlines)
-        return .result(dialog: IntentDialog(stringLiteral: trimmed.isEmpty ? "Hermes continue en arrière-plan." : String(trimmed.prefix(500))))
+        return .result(dialog: IntentDialog(stringLiteral: trimmed.isEmpty ? "MOX continue en arrière-plan." : String(trimmed.prefix(500))))
     }
 }
 
 struct SaveMemoryIntent: AppIntent {
-    static let title: LocalizedStringResource = "Mémoriser dans Hermes"
+    static let title: LocalizedStringResource = "Mémoriser dans MOX"
     static let description = IntentDescription("Enregistre une note directement dans le Cerveau FTS5 de votre Mac.")
     static let openAppWhenRun: Bool = false
 
@@ -55,7 +55,7 @@ struct SaveMemoryIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         guard let (client, _) = await HermesIntentHelper.makeReachableClient() else {
-            return .result(dialog: "HermesDeck n'est pas joignable.")
+            return .result(dialog: "MOX n'est pas joignable.")
         }
         let res = try await client.addBrainMemory(BrainMemoryCreateRequest(
             kind: "fact",
@@ -74,16 +74,16 @@ struct HermesAppShortcuts: AppShortcutsProvider {
             intent: AskHermesIntent(),
             phrases: [
                 "Demande à \(.applicationName)",
-                "Parle à Hermes sur \(.applicationName)",
+                "Parle à MOX sur \(.applicationName)",
             ],
-            shortTitle: "Demander à Hermes",
+            shortTitle: "Demander à MOX",
             systemImageName: "sparkles"
         )
         AppShortcut(
             intent: SaveMemoryIntent(),
             phrases: [
                 "Mémorise dans \(.applicationName)",
-                "Note pour Hermes dans \(.applicationName)",
+                "Note pour MOX dans \(.applicationName)",
             ],
             shortTitle: "Mémoriser",
             systemImageName: "brain.head.profile"

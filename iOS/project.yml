@@ -31,9 +31,9 @@ targets:
     info:
       path: Info.plist
       properties:
-        CFBundleDisplayName: Nova
-        CFBundleShortVersionString: "2.3.0"
-        CFBundleVersion: "9"
+        CFBundleDisplayName: MOX
+        CFBundleShortVersionString: "2.4.0"
+        CFBundleVersion: "10"
         UILaunchScreen: {}
         UIRequiresFullScreen: true
         UIBackgroundModes:
@@ -53,22 +53,22 @@ targets:
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
           NSAllowsLocalNetworking: true
-        NSCameraUsageDescription: "Utilisé pour scanner le QR code d'appairage et envoyer des photos à l'agent Nova Vision."
-        NSPhotoLibraryUsageDescription: "Utilisé pour joindre des images à vos conversations Hermes."
-        NSMicrophoneUsageDescription: "Utilisé pour dicter vos messages à Hermes."
+        NSCameraUsageDescription: "Utilisé pour scanner le QR code d'appairage et envoyer des photos à MOX."
+        NSPhotoLibraryUsageDescription: "Utilisé pour joindre des images à vos conversations MOX."
+        NSMicrophoneUsageDescription: "Utilisé pour dicter vos messages à MOX."
         NSSpeechRecognitionUsageDescription: "Utilisé pour la dictée vocale française sur l'appareil."
-        NSLocalNetworkUsageDescription: "Utilisé pour se connecter au serveur compagnon HermesDeck sur votre VPN privé ou réseau local."
-        NSCalendarsFullAccessUsageDescription: "Permet à votre agent Hermes de consulter et créer des événements dans votre calendrier."
-        NSCalendarsUsageDescription: "Permet à votre agent Hermes de consulter et créer des événements dans votre calendrier."
-        NSRemindersFullAccessUsageDescription: "Permet à votre agent Hermes de lire, créer et cocher vos rappels."
-        NSRemindersUsageDescription: "Permet à votre agent Hermes de lire, créer et cocher vos rappels."
-        NSContactsUsageDescription: "Permet à votre agent Hermes de rechercher un contact à votre demande."
-        NSLocationWhenInUseUsageDescription: "Permet à votre agent Hermes d'obtenir votre position GPS actuelle à votre demande."
-        NSMotionUsageDescription: "Permet à votre agent Hermes de connaître vos pas, distance et activité physique du jour (sans doublon avec le Mac)."
+        NSLocalNetworkUsageDescription: "Utilisé pour connecter MOX à votre Mac sur votre VPN privé ou réseau local."
+        NSCalendarsFullAccessUsageDescription: "Permet à MOX de consulter et créer des événements dans votre calendrier."
+        NSCalendarsUsageDescription: "Permet à MOX de consulter et créer des événements dans votre calendrier."
+        NSRemindersFullAccessUsageDescription: "Permet à MOX de lire, créer et cocher vos rappels."
+        NSRemindersUsageDescription: "Permet à MOX de lire, créer et cocher vos rappels."
+        NSContactsUsageDescription: "Permet à MOX de rechercher un contact à votre demande."
+        NSLocationWhenInUseUsageDescription: "Permet à MOX d'obtenir votre position GPS actuelle à votre demande."
+        NSMotionUsageDescription: "Permet à MOX de connaître vos pas, distance et activité physique du jour."
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.hermesdeck.ios
         PRODUCT_NAME: HermesDeckIOS
-        MARKETING_VERSION: "2.3.0"
-        CURRENT_PROJECT_VERSION: "9"
+        MARKETING_VERSION: "2.4.0"
+        CURRENT_PROJECT_VERSION: "10"
         CODE_SIGN_STYLE: Automatic

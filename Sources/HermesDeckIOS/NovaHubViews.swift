@@ -1,120 +1,137 @@
 import HermesDeckCore
 import SwiftUI
 
-// MARK: - Tab 1: Suivi (Activité · Sécurité · Routines)
+// MARK: - Tab 2: Moi (liste native claire, zéro doublon)
 
-struct ActivityHubView: View {
-    @EnvironmentObject private var theme: IOSThemeStore
-    @Binding var selectedSection: Int
-    @ObservedObject var chatVM: ChatViewModel
-    @ObservedObject var connection: ConnectionManager
-    @ObservedObject var inbox: NotificationInboxManager
-    @ObservedObject var phoneNode: PhoneNodeClient
-    var onOpenChat: () -> Void
-
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                IOSAmbientBackdrop()
-
-                VStack(spacing: 12) {
-                    Picker("Suivi", selection: $selectedSection) {
-                        Text(inbox.unreadCount > 0 ? "Activité (\(inbox.unreadCount))" : "Activité").tag(0)
-                        Text("Sécurité").tag(1)
-                        Text("Routines").tag(2)
-                    }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 4)
-
-                    switch selectedSection {
-                    case 0:
-                        RunsView(chatVM: chatVM, connection: connection, inbox: inbox, embedded: true, onOpenChat: onOpenChat)
-                    case 1:
-                        SentinelSheet(connection: connection, embedded: true)
-                    default:
-                        BrainCronsView(connection: connection, phoneNode: phoneNode, initialSegment: 1, embeddedCronsOnly: true)
-                    }
-                }
-            }
-            .navigationTitle(selectedSection == 0 ? "Activité" : (selectedSection == 1 ? "Sécurité" : "Routines"))
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        Task {
-                            await connection.checkHealth()
-                            await inbox.refresh(using: connection)
-                            await chatVM.loadSessions()
-                        }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .foregroundStyle(theme.accent)
-                    }
-                    .accessibilityLabel("Actualiser")
-                }
-            }
-        }
-    }
-}
-
-// MARK: - Tab 2: Outils (Mac · Vie & Mémoire · Outils ponctuels · Réglages)
-
-struct ToolsHubView: View {
+struct MeHubView: View {
     @EnvironmentObject private var theme: IOSThemeStore
     @ObservedObject var connection: ConnectionManager
     @ObservedObject var phoneNode: PhoneNodeClient
     @ObservedObject var voice: VoiceController
+    @ObservedObject var chatVM: ChatViewModel
+
     var openLifeToken: Int = 0
     var openMacToken: Int = 0
-    var onAskNova: (String) -> Void
+    var openSecurityToken: Int = 0
+    var openRoutinesToken: Int = 0
+    var onAskMox: (String) -> Void
 
     @State private var snapshot = DeckSnapshotDTO()
     @State private var brainStats = BrainStatsDTO()
+
     @State private var navigateToMac = false
     @State private var navigateToLife = false
+    @State private var navigateToRoutines = false
+    @State private var navigateToSecurity = false
     @State private var navigateToSettings = false
 
     @State private var showMediaStudio = false
     @State private var showLiveBrowser = false
     @State private var showArtifacts = false
-    @State private var showPhoneNode = false
 
     var body: some View {
         NavigationStack {
             ZStack {
                 IOSAmbientBackdrop()
 
-                ScrollView {
-                    VStack(spacing: 14) {
-                        macStatusCard
-                        lifeMemoryCard
-                        toolsGridCard
-                        quickStyleCard
-                        settingsLinkCard
+                List {
+                    // Section 1 — Mon Mac
+                    Section {
+                        Button {
+                            navigateToMac = true
+                            IOSHaptics.light()
+                        } label: {
+                            HStack(spacing: 12) {
+                                iconBadge("laptopcomputer", tint: connection.isOnline ? theme.accent : IOSTheme.statusWarn)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(snapshot.hostName.isEmpty ? "MacBook Pro" : snapshot.hostName)
+                                        .font(.body.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    Text(macSubtitle)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                Circle()
+                                    .fill(connection.isOnline ? IOSTheme.statusOK : IOSTheme.statusWarn)
+                                    .frame(width: 8, height: 8)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        .buttonStyle(.plain)
+                    } header: {
+                        Text("Mon Mac")
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .padding(.bottom, 24)
+
+                    // Section 2 — Outils (un seul point d'entrée dans toute l'app)
+                    Section {
+                        rowButton("Studio Photo", sub: "Création & retouche locale", icon: "wand.and.stars", tint: theme.accent) {
+                            showMediaStudio = true
+                        }
+                        rowButton("Navigateur", sub: "Session isolée", icon: "globe", tint: theme.secondaryAccent) {
+                            showLiveBrowser = true
+                        }
+                        rowButton("Fichiers", sub: "Documents & aperçu rapide", icon: "doc.richtext", tint: theme.accent) {
+                            showArtifacts = true
+                        }
+                        rowButton(
+                            "Vie & Mémoire",
+                            sub: brainStats.active > 0 ? "Santé, budget & \(brainStats.active) souvenirs" : "Santé, budget & souvenirs",
+                            icon: "heart.text.square",
+                            tint: IOSTheme.statusOK
+                        ) {
+                            navigateToLife = true
+                        }
+                    } header: {
+                        Text("Outils")
+                    }
+
+                    // Section 3 — Automatisation & Réglages
+                    Section {
+                        rowButton("Routines", sub: "Tâches automatiques", icon: "clock.arrow.2.circlepath", tint: theme.secondaryAccent) {
+                            navigateToRoutines = true
+                        }
+                        rowButton("Sécurité", sub: "Règles & journal d'audit", icon: "shield.checkered", tint: theme.accent) {
+                            navigateToSecurity = true
+                        }
+                        rowButton("Réglages", sub: "Apparence, voix, profil & accès iPhone", icon: "slider.horizontal.3", tint: .secondary) {
+                            navigateToSettings = true
+                        }
+                    } header: {
+                        Text("Système")
+                    }
                 }
+                .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
                 .refreshable {
                     await refreshSummary()
                 }
             }
-            .navigationTitle("Outils")
+            .navigationTitle("Moi")
             .navigationDestination(isPresented: $navigateToMac) {
                 MacDeckView(connection: connection, phoneNode: phoneNode, embedded: true) { prompt in
                     navigateToMac = false
-                    onAskNova(prompt)
+                    onAskMox(prompt)
                 }
             }
             .navigationDestination(isPresented: $navigateToLife) {
                 LifeMemoryHubView(connection: connection, phoneNode: phoneNode) { prompt in
                     navigateToLife = false
-                    onAskNova(prompt)
+                    onAskMox(prompt)
                 }
             }
+            .navigationDestination(isPresented: $navigateToRoutines) {
+                BrainCronsView(connection: connection, phoneNode: phoneNode, initialSegment: 1, embeddedCronsOnly: true)
+            }
+            .navigationDestination(isPresented: $navigateToSecurity) {
+                SentinelSheet(connection: connection, embedded: true)
+            }
             .navigationDestination(isPresented: $navigateToSettings) {
-                SettingsView(connection: connection, phoneNode: phoneNode, voice: voice, embedded: true)
+                SettingsView(connection: connection, phoneNode: phoneNode, voice: voice, chatVM: chatVM, embedded: true)
             }
             .sheet(isPresented: $showMediaStudio) {
                 MediaStudioSheet(connection: connection)
@@ -128,10 +145,6 @@ struct ToolsHubView: View {
                 ArtifactsVaultSheet(connection: connection)
                     .environmentObject(theme)
             }
-            .sheet(isPresented: $showPhoneNode) {
-                PhoneNodeSheet(phoneNode: phoneNode, connection: connection)
-                    .environmentObject(theme)
-            }
             .task(id: connection.isPaired) {
                 await refreshSummary()
             }
@@ -141,235 +154,56 @@ struct ToolsHubView: View {
             .onChange(of: openMacToken) { _, _ in
                 navigateToMac = true
             }
-        }
-    }
-
-    private var macStatusCard: some View {
-        Button {
-            navigateToMac = true
-            IOSHaptics.light()
-        } label: {
-            HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(theme.accent)
-                        .frame(width: 50, height: 50)
-                    Image(systemName: "laptopcomputer")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(theme.onAccent)
-                }
-
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(connection.isOnline ? (snapshot.thermalWarning ? "Actif · Chaud" : "Prêt · Calme") : "Hors ligne")
-                            .font(.headline)
-                            .foregroundStyle(.primary)
-                        Circle()
-                            .fill(connection.isOnline ? theme.accent : IOSTheme.statusWarn)
-                            .frame(width: 7, height: 7)
-                    }
-                    Text(connection.isOnline
-                         ? "\(snapshot.hostName.isEmpty ? "MacBook Pro" : snapshot.hostName) · CPU \(Int(snapshot.cpuPercent))% · \(String(format: "%.0f", snapshot.ramUsedGB))/\(String(format: "%.0f", snapshot.ramTotalGB)) Go"
-                         : "Touche pour vérifier ou appairer ton Mac")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(theme.accent)
+            .onChange(of: openSecurityToken) { _, _ in
+                navigateToSecurity = true
             }
-            .padding(14)
-            .iosGlassCard(cornerRadius: 22, tint: theme.accent)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var lifeMemoryCard: some View {
-        Button {
-            navigateToLife = true
-            IOSHaptics.light()
-        } label: {
-            HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(theme.secondaryAccent.opacity(0.18))
-                        .frame(width: 44, height: 44)
-                    Image(systemName: "heart.text.square.fill")
-                        .font(.title3)
-                        .foregroundStyle(theme.secondaryAccent)
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Vie & Mémoire")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                    Text(brainStats.active > 0
-                         ? "Santé · Budget · \(brainStats.active) souvenirs"
-                         : "Santé · Budget · Souvenirs & Envies")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(14)
-            .iosGlassCard(cornerRadius: 20)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var toolsGridCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Outils ponctuels & capteurs")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 4)
-
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                toolTile(
-                    title: "Studio Photo",
-                    sub: "Zéro historique",
-                    icon: "wand.and.stars",
-                    tint: theme.accent
-                ) {
-                    showMediaStudio = true
-                }
-
-                toolTile(
-                    title: "Navigateur",
-                    sub: "Session isolée",
-                    icon: "globe",
-                    tint: theme.secondaryAccent
-                ) {
-                    showLiveBrowser = true
-                }
-
-                toolTile(
-                    title: "Fichiers",
-                    sub: "PDF & QuickLook",
-                    icon: "doc.richtext",
-                    tint: theme.accent
-                ) {
-                    showArtifacts = true
-                }
-
-                toolTile(
-                    title: "Capteurs",
-                    sub: phoneNode.isConnected ? "\(phoneNode.capabilities.activeCapabilities.count) actifs" : "Hors ligne",
-                    icon: "iphone.gen3.radiowaves.left.and.right",
-                    tint: phoneNode.isConnected ? theme.accent : IOSTheme.statusWarn
-                ) {
-                    showPhoneNode = true
-                }
+            .onChange(of: openRoutinesToken) { _, _ in
+                navigateToRoutines = true
             }
         }
     }
 
-    private func toolTile(title: String, sub: String, icon: String, tint: Color, action: @escaping () -> Void) -> some View {
+    private var macSubtitle: String {
+        guard connection.isOnline else {
+            return "Hors ligne — toucher pour vérifier ou appairer"
+        }
+        let state = snapshot.thermalWarning ? "Chaud" : "Calme"
+        let ram = String(format: "%.0f/%.0f Go RAM", snapshot.ramUsedGB, snapshot.ramTotalGB)
+        return "En ligne · \(state) · CPU \(Int(snapshot.cpuPercent))% · \(ram)"
+    }
+
+    private func rowButton(_ title: String, sub: String, icon: String, tint: Color, action: @escaping () -> Void) -> some View {
         Button {
             action()
             IOSHaptics.light()
         } label: {
-            VStack(alignment: .leading, spacing: 10) {
-                Image(systemName: icon)
-                    .font(.headline.weight(.semibold))
-                    .foregroundStyle(tint)
-                    .frame(width: 34, height: 34)
-                    .background(tint.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Text(sub)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
-            .iosGlassCard(cornerRadius: 20)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var quickStyleCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Couleur rapide")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text(theme.accentPreset.label)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(theme.accent)
-            }
-            HStack(spacing: 10) {
-                ForEach(IOSAccentPreset.allCases) { preset in
-                    let selected = theme.accentPreset == preset
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            theme.accentPreset = preset
-                        }
-                        IOSHaptics.light()
-                    } label: {
-                        ZStack {
-                            Circle()
-                                .fill(preset.color)
-                                .frame(width: 28, height: 28)
-                            if selected {
-                                Circle()
-                                    .strokeBorder(.white, lineWidth: 2)
-                                    .frame(width: 28, height: 28)
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundStyle(preset.onAccent)
-                            }
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(preset.label)
-                }
-            }
-        }
-        .padding(14)
-        .iosGlassCard(cornerRadius: 20)
-    }
-
-    private var settingsLinkCard: some View {
-        Button {
-            navigateToSettings = true
-            IOSHaptics.light()
-        } label: {
             HStack(spacing: 12) {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(theme.accent)
-                    .frame(width: 34, height: 34)
-                    .background(theme.accent.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                iconBadge(icon, tint: tint)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Réglages complets")
-                        .font(.subheadline.weight(.semibold))
+                    Text(title)
+                        .font(.body)
                         .foregroundStyle(.primary)
-                    Text("Thème, verre, voix & connexion Mac")
-                        .font(.caption2)
+                    Text(sub)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
                 Spacer()
                 Image(systemName: "chevron.right")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.secondary)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
             }
-            .padding(14)
-            .iosGlassCard(cornerRadius: 20)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    private func iconBadge(_ name: String, tint: Color) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: 30, height: 30)
+            .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private func refreshSummary() async {
@@ -383,15 +217,15 @@ struct ToolsHubView: View {
     }
 }
 
-// MARK: - Combined Vie & Mémoire Hub (Coaching + Cerveau, zéro perte!)
+// MARK: - Vie & Mémoire (Coaching + Souvenirs)
 
 struct LifeMemoryHubView: View {
     @EnvironmentObject private var theme: IOSThemeStore
     @ObservedObject var connection: ConnectionManager
     @ObservedObject var phoneNode: PhoneNodeClient
-    var onAskNova: (String) -> Void
+    var onAskMox: (String) -> Void
 
-    @State private var section = 0 // 0 = Coaching & Vie, 1 = Mémoire
+    @State private var section = 0 // 0 = Santé & Vie, 1 = Mémoire
 
     var body: some View {
         ZStack {
@@ -408,7 +242,7 @@ struct LifeMemoryHubView: View {
 
                 if section == 0 {
                     CoachingHubSheet(connection: connection, embedded: true) { prompt in
-                        onAskNova(prompt)
+                        onAskMox(prompt)
                     }
                 } else {
                     BrainCronsView(connection: connection, phoneNode: phoneNode, initialSegment: 0, embeddedBrainOnly: true)

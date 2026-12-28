@@ -281,7 +281,7 @@ struct SentinelSheet: View {
                     ContentUnavailableView(
                         "Aucune activité",
                         systemImage: "shield.checkered",
-                        description: Text("Chaque action sensible de Hermes apparaîtra ici en clair, sans jamais afficher tes mots de passe.")
+                        description: Text("Chaque action sensible de MOX apparaîtra ici en clair, sans jamais afficher tes mots de passe.")
                     )
                     .padding(.top, 36)
                 } else {

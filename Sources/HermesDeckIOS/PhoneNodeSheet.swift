@@ -66,7 +66,7 @@ struct PhoneNodeSheet: View {
                             .font(.subheadline)
                     }
                 } header: {
-                    Text("Permissions accordées à Hermes")
+                    Text("Permissions accordées à MOX")
                 } footer: {
                     Text("Par sécurité, iOS ne permet pas à une app de réafficher une alerte refusée : utilisez le bouton ci-dessus pour réactiver une permission.")
                 }
@@ -131,7 +131,7 @@ struct PhoneNodeSheet: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Bouton Action (iPhone 17 Pro)")
                             .font(.subheadline.weight(.semibold))
-                        Text("Réglages → Bouton Action → Raccourci → choisir « Demander à Hermes » ou « Mémoriser dans Hermes ».")
+                        Text("Réglages → Bouton Action → Raccourci → choisir « Demander à MOX » ou « Mémoriser dans MOX ».")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

@@ -151,13 +151,13 @@ final class VoiceController: ObservableObject {
             guard let self else { return }
             let micGranted = await AVAudioApplication.requestRecordPermission()
             guard micGranted else {
-                self.errorMessage = "Autorisation Microphone refusée (Réglages → HermesDeck)."
+                self.errorMessage = "Autorisation Microphone refusée (Réglages → MOX)."
                 self.state = .idle
                 return
             }
             let speechStatus = await Self.requestSpeechAuthorization()
             guard speechStatus == .authorized else {
-                self.errorMessage = "Autorisation dictée vocale refusée (Réglages → HermesDeck)."
+                self.errorMessage = "Autorisation dictée vocale refusée (Réglages → MOX)."
                 self.state = .idle
                 return
             }

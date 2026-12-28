@@ -2,13 +2,13 @@ import HermesDeckCore
 import SwiftUI
 import UIKit
 
-// MARK: - Nova Reactive Design System (100% @EnvironmentObject driven)
+// MARK: - MOX Calm Design System (100% @EnvironmentObject driven)
 
 /// Semantic live-status colors reserved strictly for tiny status dots and destructive warnings.
 enum IOSTheme {
-    static let statusOK = Color(red: 0.36, green: 0.68, blue: 0.96)   // Crisp sky-blue (no green!)
-    static let statusWarn = Color(red: 0.95, green: 0.62, blue: 0.22) // Warm amber
-    static let statusError = Color(red: 1.00, green: 0.34, blue: 0.32) // Signal vermillion
+    static let statusOK = Color(red: 0.22, green: 0.72, blue: 0.45)   // Quiet emerald
+    static let statusWarn = Color(red: 0.92, green: 0.60, blue: 0.18) // Warm amber
+    static let statusError = Color(red: 0.92, green: 0.30, blue: 0.29) // Signal red
 }
 
 enum IOSHaptics {
@@ -22,73 +22,43 @@ enum IOSHaptics {
 struct GlassCardModifier: ViewModifier {
     @EnvironmentObject private var theme: IOSThemeStore
     @Environment(\.colorScheme) private var scheme
-    var cornerRadius: CGFloat = 20
+    var cornerRadius: CGFloat = 16
     var tint: Color? = nil
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let style = theme.glassStyle
-        if #available(iOS 26.0, *) {
-            let effectiveTint = tint
-            switch style {
-            case .clear:
-                content
-                    .background {
-                        shape.fill(theme.cardColor(for: scheme).opacity(scheme == .dark ? 0.32 : 0.45))
-                    }
-                    .glassEffect(
-                        effectiveTint.map { .clear.tint($0.opacity(0.14)) } ?? .clear,
-                        in: shape
-                    )
-                    .overlay {
-                        shape.strokeBorder(effectiveTint?.opacity(0.28) ?? theme.borderColor(for: scheme), lineWidth: 0.7)
-                    }
-            case .subtle:
-                content
-                    .background {
-                        shape.fill(theme.cardColor(for: scheme).opacity(scheme == .dark ? 0.88 : 0.92))
-                    }
-                    .glassEffect(
-                        effectiveTint.map { .regular.tint($0.opacity(0.22)) } ?? .regular,
-                        in: shape
-                    )
-                    .overlay {
-                        shape.strokeBorder(effectiveTint?.opacity(0.32) ?? theme.borderColor(for: scheme), lineWidth: 0.9)
-                    }
-            case .system, .regular:
-                content
-                    .background {
-                        shape.fill(theme.cardColor(for: scheme).opacity(scheme == .dark ? 0.62 : 0.78))
-                    }
-                    .glassEffect(
-                        effectiveTint.map { .regular.tint($0.opacity(0.16)) } ?? .regular,
-                        in: shape
-                    )
-                    .overlay {
-                        shape.strokeBorder(effectiveTint?.opacity(0.28) ?? theme.borderColor(for: scheme), lineWidth: 0.75)
-                    }
-            }
-        } else {
-            let fillOpacity: Double = {
-                switch style {
-                case .clear: return scheme == .dark ? 0.45 : 0.58
-                case .subtle: return scheme == .dark ? 0.94 : 0.96
-                case .system, .regular: return scheme == .dark ? 0.76 : 0.88
-                }
-            }()
+
+        if style == .clear, #available(iOS 26.0, *) {
             content
                 .background {
-                    shape.fill(theme.cardColor(for: scheme).opacity(fillOpacity))
-                        .background(.ultraThinMaterial, in: shape)
+                    shape.fill(theme.cardColor(for: scheme).opacity(scheme == .dark ? 0.45 : 0.65))
+                }
+                .glassEffect(
+                    tint.map { .clear.tint($0.opacity(0.10)) } ?? .clear,
+                    in: shape
+                )
+                .overlay {
+                    shape.strokeBorder(tint?.opacity(0.24) ?? theme.borderColor(for: scheme), lineWidth: 0.6)
+                }
+        } else {
+            content
+                .background {
+                    shape.fill(theme.cardColor(for: scheme))
                         .overlay {
                             if let tint {
-                                shape.fill(tint.opacity(scheme == .dark ? 0.11 : 0.08))
+                                shape.fill(tint.opacity(scheme == .dark ? 0.08 : 0.05))
                             }
                         }
                 }
                 .overlay {
-                    shape.strokeBorder(tint?.opacity(0.30) ?? theme.borderColor(for: scheme), lineWidth: 0.85)
+                    shape.strokeBorder(tint?.opacity(0.22) ?? theme.borderColor(for: scheme), lineWidth: 0.7)
                 }
+                .shadow(
+                    color: scheme == .dark ? .clear : Color.black.opacity(0.035),
+                    radius: 8,
+                    y: 2
+                )
         }
     }
 }
@@ -100,34 +70,35 @@ struct GlassPillModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         let style = theme.glassStyle
-        if #available(iOS 26.0, *) {
-            let base: Glass = (style == .clear) ? .clear : .regular
+        if #available(iOS 26.0, *), style == .clear {
             content
                 .glassEffect(
-                    tint.map { base.tint($0.opacity(style == .subtle ? 0.28 : 0.20)) } ?? base,
+                    tint.map { .clear.tint($0.opacity(0.14)) } ?? .clear,
                     in: Capsule()
                 )
                 .overlay {
-                    Capsule().strokeBorder(tint?.opacity(0.30) ?? theme.borderColor(for: scheme), lineWidth: 0.65)
+                    Capsule().strokeBorder(tint?.opacity(0.24) ?? theme.borderColor(for: scheme), lineWidth: 0.6)
                 }
         } else {
             content
                 .background {
                     Capsule()
-                        .fill(theme.softColor(for: scheme).opacity(style == .subtle ? 0.95 : 0.78))
+                        .fill(theme.softColor(for: scheme))
                         .overlay {
-                            if let tint { Capsule().fill(tint.opacity(scheme == .dark ? 0.18 : 0.12)) }
+                            if let tint {
+                                Capsule().fill(tint.opacity(scheme == .dark ? 0.16 : 0.10))
+                            }
                         }
                 }
                 .overlay {
-                    Capsule().strokeBorder(tint?.opacity(0.30) ?? theme.borderColor(for: scheme), lineWidth: 0.7)
+                    Capsule().strokeBorder(tint?.opacity(0.24) ?? theme.borderColor(for: scheme), lineWidth: 0.6)
                 }
         }
     }
 }
 
 extension View {
-    func iosGlassCard(cornerRadius: CGFloat = 20, tint: Color? = nil) -> some View {
+    func iosGlassCard(cornerRadius: CGFloat = 16, tint: Color? = nil) -> some View {
         modifier(GlassCardModifier(cornerRadius: cornerRadius, tint: tint))
     }
 
@@ -136,7 +107,7 @@ extension View {
     }
 }
 
-// MARK: - Nova Reactive Ambient Backdrop
+// MARK: - MOX Calm Ambient Backdrop
 
 struct IOSAmbientBackdrop: View {
     @EnvironmentObject private var theme: IOSThemeStore
@@ -148,7 +119,7 @@ struct IOSAmbientBackdrop: View {
             if theme.ambientBackdropEnabled {
                 RadialGradient(
                     colors: [
-                        theme.accent.opacity(scheme == .dark ? 0.22 : 0.12),
+                        theme.accent.opacity(scheme == .dark ? 0.09 : 0.05),
                         .clear
                     ],
                     center: .topLeading,
@@ -157,7 +128,7 @@ struct IOSAmbientBackdrop: View {
                 )
                 RadialGradient(
                     colors: [
-                        theme.secondaryAccent.opacity(scheme == .dark ? 0.16 : 0.08),
+                        theme.secondaryAccent.opacity(scheme == .dark ? 0.06 : 0.03),
                         .clear
                     ],
                     center: .bottomTrailing,
@@ -167,76 +138,7 @@ struct IOSAmbientBackdrop: View {
             }
         }
         .ignoresSafeArea()
-        .animation(.easeInOut(duration: 0.28), value: theme.accentPreset)
-    }
-}
-
-// MARK: - Nova Floating Capsule Tab Bar (3 Primary Views)
-
-struct NovaFloatingTabBar: View {
-    @EnvironmentObject private var theme: IOSThemeStore
-    @Environment(\.colorScheme) private var scheme
-    @Binding var selectedTab: Int
-    var badgeCount: Int = 0
-
-    private let items: [(tag: Int, title: String, icon: String)] = [
-        (0, "Direct", "bubble.left.and.text.bubble.right.fill"),
-        (1, "Suivi", "bolt.fill"),
-        (2, "Outils", "square.grid.2x2.fill"),
-    ]
-
-    var body: some View {
-        HStack(spacing: 4) {
-            ForEach(items, id: \.tag) { item in
-                let active = selectedTab == item.tag
-                Button {
-                    if selectedTab != item.tag {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                            selectedTab = item.tag
-                        }
-                        IOSHaptics.light()
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        ZStack(alignment: .topTrailing) {
-                            Image(systemName: item.icon)
-                                .font(.system(size: 13, weight: .semibold))
-                            if item.tag == 1 && badgeCount > 0 && !active {
-                                Circle()
-                                    .fill(theme.accent)
-                                    .frame(width: 7, height: 7)
-                                    .offset(x: 4, y: -3)
-                            }
-                        }
-                        Text(item.title)
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                        if item.tag == 1 && badgeCount > 0 && active {
-                            Text("\(min(badgeCount, 99))")
-                                .font(.system(size: 10, weight: .bold).monospacedDigit())
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(theme.onAccent.opacity(0.22), in: Capsule())
-                        }
-                    }
-                    .foregroundStyle(active ? theme.onAccent : .secondary)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background {
-                        if active {
-                            Capsule()
-                                .fill(theme.accent)
-                                .shadow(color: theme.accent.opacity(0.38), radius: 10, y: 3)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(6)
-        .iosGlassPill(tint: scheme == .dark ? theme.accent : nil)
-        .shadow(color: Color.black.opacity(scheme == .dark ? 0.45 : 0.12), radius: 22, y: 8)
-        .padding(.bottom, 6)
+        .animation(.easeInOut(duration: 0.25), value: theme.accentPreset)
     }
 }
 

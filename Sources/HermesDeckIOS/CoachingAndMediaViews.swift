@@ -65,7 +65,7 @@ struct CoachingHubSheet: View {
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "sparkles")
-                        Text("Bilan express avec Nova")
+                        Text("Bilan express avec MOX")
                             .font(.subheadline.weight(.semibold))
                         Spacer()
                         Image(systemName: "arrow.right")
@@ -673,7 +673,7 @@ struct MediaStudioSheet: View {
                 .iosGlassPill(tint: IOSTheme.statusError)
                 .accessibilityLabel("Effacer et fermer")
 
-                ShareLink(item: Image(uiImage: image), preview: SharePreview("Image Nova", image: Image(uiImage: image))) {
+                ShareLink(item: Image(uiImage: image), preview: SharePreview("Image MOX", image: Image(uiImage: image))) {
                     Image(systemName: "square.and.arrow.up")
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 12)
@@ -809,7 +809,7 @@ struct CreateRoutineSheet: View {
                         .textInputAutocapitalization(.never)
                 }
 
-                Section("Consigne à Hermes") {
+                Section("Consigne à MOX") {
                     TextEditor(text: $prompt)
                         .frame(minHeight: 110)
                 }

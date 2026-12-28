@@ -128,11 +128,11 @@ enum IOSAccentPreset: String, CaseIterable, Identifiable, Sendable {
         guard let raw else { return .iris }
         if let direct = IOSAccentPreset(rawValue: raw) { return direct }
         switch raw {
-        case "sage": return .iris
+        case "sage": return .cobalt
         case "system": return .cobalt
         case "amethyst": return .iris
         case "graphite": return .silver
-        default: return .iris
+        default: return .cobalt
         }
     }
 }
@@ -166,18 +166,22 @@ final class IOSThemeStore: ObservableObject {
         didSet { UserDefaults.standard.set(voiceContinuousLoop, forKey: "ios_voice_continuous_loop") }
     }
 
+    @Published var defaultReasoningEffort: String {
+        didSet { UserDefaults.standard.set(defaultReasoningEffort, forKey: "ios_default_reasoning_effort") }
+    }
+
     init() {
-        let appRaw = UserDefaults.standard.string(forKey: "ios_appearance_mode") ?? AppearanceMode.dark.rawValue
+        let appRaw = UserDefaults.standard.string(forKey: "ios_appearance_mode") ?? AppearanceMode.system.rawValue
         let glassRaw = UserDefaults.standard.string(forKey: "ios_glass_style") ?? GlassStyle.system.rawValue
         let accRaw = UserDefaults.standard.string(forKey: "ios_accent_preset")
-        let ambient = UserDefaults.standard.object(forKey: "ios_ambient_backdrop") as? Bool ?? true
+        let ambient = UserDefaults.standard.object(forKey: "ios_ambient_backdrop") as? Bool ?? false
 
         let migratedAccent = IOSAccentPreset.migrated(from: accRaw)
         if accRaw != migratedAccent.rawValue {
             UserDefaults.standard.set(migratedAccent.rawValue, forKey: "ios_accent_preset")
         }
 
-        self.appearanceMode = AppearanceMode(rawValue: appRaw) ?? .dark
+        self.appearanceMode = AppearanceMode(rawValue: appRaw) ?? .system
         self.glassStyle = GlassStyle(rawValue: glassRaw) ?? .system
         self.accentPreset = migratedAccent
         self.ambientBackdropEnabled = ambient
@@ -187,6 +191,8 @@ final class IOSThemeStore: ObservableObject {
         self.voiceSpeed = savedSpeed >= 0.7 ? savedSpeed : 1.05
         self.voiceDirectMode = UserDefaults.standard.object(forKey: "ios_voice_direct_mode") as? Bool ?? true
         self.voiceContinuousLoop = UserDefaults.standard.object(forKey: "ios_voice_continuous_loop") as? Bool ?? true
+        let savedEffort = UserDefaults.standard.string(forKey: "ios_default_reasoning_effort") ?? "low"
+        self.defaultReasoningEffort = ["low", "medium", "high", "xhigh"].contains(savedEffort) ? savedEffort : "low"
     }
 
     var accent: Color { accentPreset.color }
@@ -195,26 +201,26 @@ final class IOSThemeStore: ObservableObject {
 
     func canvasColor(for scheme: ColorScheme) -> Color {
         scheme == .dark
-            ? Color(red: 0.027, green: 0.031, blue: 0.071) // #070812 Nuit Indigo
-            : Color(red: 0.961, green: 0.961, blue: 0.980) // #F5F5FA Perle
+            ? Color(red: 0.047, green: 0.051, blue: 0.063) // #0C0D10 Charbon doux
+            : Color(red: 0.969, green: 0.969, blue: 0.973) // #F7F7F8 Perle neutre
     }
 
     func cardColor(for scheme: ColorScheme) -> Color {
         scheme == .dark
-            ? Color(red: 0.071, green: 0.078, blue: 0.149) // #121426
+            ? Color(red: 0.082, green: 0.090, blue: 0.110) // #15171C
             : Color.white
     }
 
     func softColor(for scheme: ColorScheme) -> Color {
         scheme == .dark
-            ? Color(red: 0.102, green: 0.114, blue: 0.204) // #1A1D34
-            : Color(red: 0.925, green: 0.925, blue: 0.965) // #ECECF6
+            ? Color(red: 0.118, green: 0.125, blue: 0.157) // #1E2028
+            : Color(red: 0.933, green: 0.933, blue: 0.949) // #EEEEF2
     }
 
     func borderColor(for scheme: ColorScheme) -> Color {
         scheme == .dark
-            ? accent.opacity(0.18)
-            : Color(red: 0.18, green: 0.16, blue: 0.34).opacity(0.10)
+            ? Color.white.opacity(0.08)
+            : Color.black.opacity(0.06)
     }
 
     var colorScheme: ColorScheme? {
