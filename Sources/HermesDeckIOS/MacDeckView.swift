@@ -4,6 +4,7 @@ import SwiftUI
 struct MacDeckView: View {
     @ObservedObject var connection: ConnectionManager
     @ObservedObject var phoneNode: PhoneNodeClient
+    var onAskHermes: ((String) -> Void)? = nil
 
     @State private var snapshot = DeckSnapshotDTO()
     @State private var cpuHistory: [Double] = []
@@ -30,6 +31,7 @@ struct MacDeckView: View {
                 ScrollView {
                     VStack(spacing: 14) {
                         statusHeader
+                        museLocalHubCard
 
                         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
                             metricCard("CPU", value: "\(Int(snapshot.cpuPercent))%", sub: "Charge Mac", history: cpuHistory, color: IOSTheme.secondaryAccent, maxVal: 100)
@@ -40,7 +42,6 @@ struct MacDeckView: View {
 
                         inferenceCard
                         powerCard
-                        museLocalHubCard
                         phoneNodeCard
                         controlsCard
 
@@ -92,8 +93,12 @@ struct MacDeckView: View {
             }
             .sheet(isPresented: $showCoachingSheet) {
                 CoachingHubSheet(connection: connection) { prompt in
-                    actionFeedback = "Bilan prêt — ouvre l'onglet Agent"
-                    UIPasteboard.general.string = prompt
+                    if let onAskHermes {
+                        onAskHermes(prompt)
+                    } else {
+                        actionFeedback = "Bilan prêt — ouvre l'onglet Agent"
+                        UIPasteboard.general.string = prompt
+                    }
                 }
             }
             .sheet(isPresented: $showArtifactsSheet) {

@@ -181,7 +181,7 @@ struct BrainCronsView: View {
         VStack(spacing: 8) {
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Rechercher (FTS5)…", text: $query)
+                TextField("Rechercher un souvenir…", text: $query)
                     .textFieldStyle(.plain)
                     .onSubmit { Task { await loadMemories() } }
                 if !query.isEmpty {
@@ -206,7 +206,7 @@ struct BrainCronsView: View {
                             selectedKind = kind
                             Task { await loadMemories() }
                         } label: {
-                            Text("\(kind == "all" ? "Tous" : kind) (\(count))")
+                            Text("\(Humanizer.memoryKindLabel(kind)) (\(count))")
                                 .font(.caption.weight(selectedKind == kind ? .semibold : .regular))
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 6)
@@ -261,7 +261,7 @@ struct BrainCronsView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 5) {
                                 HStack {
-                                    Text(mem.kind)
+                                    Text(Humanizer.memoryKindLabel(mem.kind))
                                         .font(.caption2.weight(.semibold))
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 2)
@@ -586,7 +586,7 @@ private struct MemoryDetailSheet: View {
                         }
                     } else {
                         HStack(spacing: 8) {
-                            Text(memory.kind)
+                            Text(Humanizer.memoryKindLabel(memory.kind))
                                 .font(.caption.weight(.semibold))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 4)
@@ -686,7 +686,7 @@ private struct AddMemorySheet: View {
         NavigationStack {
             Form {
                 Picker("Catégorie", selection: $kind) {
-                    ForEach(kinds, id: \.self) { Text($0).tag($0) }
+                    ForEach(kinds, id: \.self) { Text(Humanizer.memoryKindLabel($0)).tag($0) }
                 }
                 TextField("Sujet", text: $subject)
                 TextField("Contenu du souvenir", text: $content, axis: .vertical)

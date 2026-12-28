@@ -251,7 +251,7 @@ struct RunsView: View {
                 Text(run.runId.prefix(12))
                     .font(.subheadline.weight(.semibold).monospaced())
                 Spacer()
-                Text(run.status)
+                Text(Humanizer.runStatusLabel(run.status))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(color)
                     .padding(.horizontal, 9)

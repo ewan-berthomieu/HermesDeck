@@ -32,8 +32,8 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: HermesDeck
-        CFBundleShortVersionString: "2.0.0"
-        CFBundleVersion: "6"
+        CFBundleShortVersionString: "2.1.0"
+        CFBundleVersion: "7"
         UILaunchScreen: {}
         UIRequiresFullScreen: true
         UIBackgroundModes:
@@ -69,6 +69,6 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.hermesdeck.ios
         PRODUCT_NAME: HermesDeckIOS
-        MARKETING_VERSION: "2.0.0"
-        CURRENT_PROJECT_VERSION: "6"
+        MARKETING_VERSION: "2.1.0"
+        CURRENT_PROJECT_VERSION: "7"
         CODE_SIGN_STYLE: Automatic

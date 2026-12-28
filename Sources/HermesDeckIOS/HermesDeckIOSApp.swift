@@ -41,11 +41,15 @@ struct HermesDeckIOSApp: App {
                     .badge(inbox.unreadCount + (chatVM.pendingApproval != nil ? 1 : 0))
                     .tag(1)
 
-                    MacDeckView(connection: connection, phoneNode: phoneNode)
-                        .tabItem {
-                            Label("Mac Deck", systemImage: "desktopcomputer")
-                        }
-                        .tag(2)
+                    MacDeckView(connection: connection, phoneNode: phoneNode) { prompt in
+                        chatVM.draftText = prompt
+                        selectedTab = 0
+                        chatVM.sendMessage(voice: voice)
+                    }
+                    .tabItem {
+                        Label("Mac Deck", systemImage: "desktopcomputer")
+                    }
+                    .tag(2)
 
                     BrainCronsView(connection: connection, phoneNode: phoneNode)
                         .tabItem {

@@ -407,7 +407,7 @@ final class CompanionServer: @unchecked Sendable {
             let payload: [String: Any] = [
                 "ok": true,
                 "hostName": CompanionAuth.hostDisplayName(),
-                "version": "3.0.0",
+                "version": "3.1.0",
             ]
             sendJSONObject(conn: conn, status: 200, object: payload, release: release)
             return
@@ -1468,19 +1468,19 @@ final class CompanionServer: @unchecked Sendable {
     }
 
     static func buildCoachingSummary(brainDB: BrainDatabase) -> CoachingSummaryDTO {
-        let health = brainDB.search(query: "iPhone", kind: nil, limit: 40)
-            .filter {
-                let s = "\($0.subject) \($0.tags)".lowercased()
-                return s.contains("activité") || s.contains("santé") || s.contains("health") || s.contains("pas") || s.contains("sommeil")
-            }
+        let recent = brainDB.listMemories(kind: nil, limit: 200)
+
+        let health = recent
+            .filter { CoachingParser.isGenuineHealthMemory(subject: $0.subject, tags: $0.tags, source: $0.source) }
             .map { BrainMemoryDTO(from: $0) }
-        let budget = brainDB.search(query: "facture", kind: nil, limit: 25)
-            + brainDB.search(query: "abonnement", kind: nil, limit: 25)
+
         var dedupBudget: [BrainMemoryDTO] = []
         var seenIds = Set<Int>()
-        for m in budget where !seenIds.contains(m.id) {
-            seenIds.insert(m.id)
-            dedupBudget.append(BrainMemoryDTO(from: m))
+        for m in recent where !seenIds.contains(m.id) {
+            if CoachingParser.isGenuineBudgetMemory(subject: m.subject, tags: m.tags) {
+                seenIds.insert(m.id)
+                dedupBudget.append(BrainMemoryDTO(from: m))
+            }
         }
 
         let fm = FileManager.default
@@ -1496,12 +1496,7 @@ final class CompanionServer: @unchecked Sendable {
 
         let wishlistURL = fm.homeDirectoryForCurrentUser.appendingPathComponent(".hermes/memories/wishlist.md")
         let wishlistRaw = (try? String(contentsOf: wishlistURL, encoding: .utf8)) ?? ""
-        let wishlistItems = wishlistRaw.components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { $0.hasPrefix("- ") || $0.hasPrefix("* ") }
-            .map { String($0.dropFirst(2)) }
-            .prefix(12)
-            .map { $0 }
+        let wishlistItems = CoachingParser.parseWishlistItems(from: wishlistRaw, limit: 12)
 
         let alerts = brainDB.listNotifications(includeArchived: false, limit: 40)
             .filter { $0.category == "wishlist" }
@@ -1510,26 +1505,42 @@ final class CompanionServer: @unchecked Sendable {
             healthEntries: Array(health.prefix(10)),
             invoices: invoices,
             budgetNotes: Array(dedupBudget.prefix(10)),
-            wishlistItems: Array(wishlistItems),
+            wishlistItems: wishlistItems,
             wishlistAlerts: Array(alerts.prefix(10))
         )
     }
 
-    static func detectMediaStatus() -> MediaStatusDTO {
+    private static func findExecutable(named binary: String) -> String? {
         let fm = FileManager.default
-        if fm.isExecutableFile(atPath: "/opt/homebrew/bin/mflux-generate") {
-            return MediaStatusDTO(available: true, backend: "mflux", detail: "MLX Flux prêt sur M5 Pro")
+        let home = fm.homeDirectoryForCurrentUser.path
+        let candidates = [
+            "\(home)/.hermes/media-venv/bin/\(binary)",
+            "\(home)/.local/bin/\(binary)",
+            "/opt/homebrew/bin/\(binary)",
+        ]
+        return candidates.first { fm.isExecutableFile(atPath: $0) }
+    }
+
+    static func detectMediaStatus() -> MediaStatusDTO {
+        if findExecutable(named: "mflux-generate-z-image-turbo") != nil {
+            return MediaStatusDTO(
+                available: true,
+                backend: "mflux-z-image-turbo",
+                detail: "Z-Image-Turbo Q4 (non censuré · MLX M5 Pro)"
+            )
         }
-        if fm.isExecutableFile(atPath: "/opt/homebrew/bin/llama-diffusion-cli") {
-            let modelsDir = fm.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/models")
-            let files = (try? fm.contentsOfDirectory(atPath: modelsDir.path)) ?? []
-            let hasDiffModel = files.contains { $0.lowercased().contains("flux") || $0.lowercased().contains("sd") || $0.lowercased().contains("diffusion") }
-            if hasDiffModel {
-                return MediaStatusDTO(available: true, backend: "llama-diffusion-cli", detail: "Diffusion locale prête")
-            }
-            return MediaStatusDTO(available: false, backend: "llama-diffusion-cli", detail: "Moteur détecté — aucun poids diffusion dans ~/.local/share/models")
+        if findExecutable(named: "mflux-generate") != nil {
+            return MediaStatusDTO(
+                available: true,
+                backend: "mflux",
+                detail: "MLX Flux prêt sur M5 Pro"
+            )
         }
-        return MediaStatusDTO(available: false, backend: "none", detail: "Installez mflux ou ajoutez un modèle GGUF diffusion")
+        return MediaStatusDTO(
+            available: false,
+            backend: "none",
+            detail: "Installez mflux (Z-Image-Turbo Q4) dans ~/.hermes/media-venv"
+        )
     }
 
     static func generateMediaLocal(_ req: MediaGenerateRequest) async -> MediaGenerateResponse {
@@ -1541,29 +1552,61 @@ final class CompanionServer: @unchecked Sendable {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let filename = "muse_\(Int(Date().timeIntervalSince1970)).png"
         let outURL = dir.appendingPathComponent(filename)
-        if st.backend == "mflux" {
-            let ok = await Task.detached(priority: .utility) { () -> Bool in
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: "/opt/homebrew/bin/mflux-generate")
-                p.arguments = [
-                    "--prompt", req.prompt,
-                    "--steps", String(max(1, min(req.steps, 20))),
-                    "--width", String(max(256, min(req.width, 1024))),
-                    "--height", String(max(256, min(req.height, 1024))),
-                    "--output", outURL.path,
-                ]
-                p.standardOutput = FileHandle.nullDevice
-                p.standardError = FileHandle.nullDevice
-                guard (try? p.run()) != nil else { return false }
-                p.waitUntilExit()
-                return p.terminationStatus == 0 && FileManager.default.fileExists(atPath: outURL.path)
-            }.value
-            if ok, let size = (try? FileManager.default.attributesOfItem(atPath: outURL.path)[.size]) as? Int {
-                let art = ArtifactDTO(name: filename, sizeBytes: size, mimeType: "image/png", modifiedAt: Date(), urlPath: "/api/artifacts/file/\(filename)")
-                return MediaGenerateResponse(ok: true, artifact: art, message: "Image générée")
-            }
+
+        let safeWidth = max(256, min(1024, (req.width / 16) * 16))
+        let safeHeight = max(256, min(1024, (req.height / 16) * 16))
+
+        let exePath: String?
+        let args: [String]
+        if st.backend == "mflux-z-image-turbo" {
+            exePath = findExecutable(named: "mflux-generate-z-image-turbo")
+            args = [
+                "--model", "mflux-community/z-image-turbo-mflux-q4",
+                "--prompt", req.prompt,
+                "--steps", String(max(4, min(req.steps, 12))),
+                "--width", String(safeWidth),
+                "--height", String(safeHeight),
+                "--low-ram",
+                "--output", outURL.path,
+            ]
+        } else {
+            exePath = findExecutable(named: "mflux-generate")
+            args = [
+                "--prompt", req.prompt,
+                "--steps", String(max(1, min(req.steps, 20))),
+                "--width", String(safeWidth),
+                "--height", String(safeHeight),
+                "--low-ram",
+                "--output", outURL.path,
+            ]
         }
-        return MediaGenerateResponse(ok: false, artifact: nil, message: "Échec génération locale (\(st.backend))")
+
+        guard let binary = exePath else {
+            return MediaGenerateResponse(ok: false, artifact: nil, message: "Exécutable introuvable (\(st.backend))")
+        }
+
+        let (ok, errText) = await Task.detached(priority: .utility) { () -> (Bool, String) in
+            let p = Process()
+            let errPipe = Pipe()
+            p.executableURL = URL(fileURLWithPath: binary)
+            p.arguments = args
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = errPipe
+            guard (try? p.run()) != nil else { return (false, "Lancement impossible") }
+            p.waitUntilExit()
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            let errStr = String(decoding: errData, as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let success = p.terminationStatus == 0 && FileManager.default.fileExists(atPath: outURL.path)
+            return (success, String(errStr.suffix(240)))
+        }.value
+
+        if ok, let size = (try? FileManager.default.attributesOfItem(atPath: outURL.path)[.size]) as? Int {
+            let art = ArtifactDTO(name: filename, sizeBytes: size, mimeType: "image/png", modifiedAt: Date(), urlPath: "/api/artifacts/file/\(filename)")
+            return MediaGenerateResponse(ok: true, artifact: art, message: "Image générée (\(safeWidth)×\(safeHeight))")
+        }
+        let detail = errText.isEmpty ? "Échec génération locale (\(st.backend))" : "Erreur \(st.backend) : \(errText)"
+        return MediaGenerateResponse(ok: false, artifact: nil, message: detail)
     }
 
     // MARK: - HTTP Response Helpers

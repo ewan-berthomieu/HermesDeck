@@ -11,29 +11,54 @@ struct LiveBrowserSheet: View {
     @State private var screenshot: UIImage?
     @State private var isLoading = false
     @State private var errorMsg: String?
+    @FocusState private var isURLFocused: Bool
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 12) {
-                HStack(spacing: 8) {
-                    TextField("URL (ex: https://example.com)", text: $urlInput)
-                        .textFieldStyle(.roundedBorder)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .onSubmit { Task { await navigate() } }
+            ZStack {
+                IOSAmbientBackdrop()
 
-                    Button {
-                        Task { await navigate() }
-                    } label: {
-                        Image(systemName: "arrow.right.circle.fill")
-                            .font(.title2)
-                            .foregroundStyle(IOSTheme.accent)
+                VStack(spacing: 12) {
+                    HStack(spacing: 8) {
+                        TextField("URL (ex: https://example.com)", text: $urlInput)
+                            .focused($isURLFocused)
+                            .textFieldStyle(.plain)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .iosGlassCard(cornerRadius: 12)
+                            .onSubmit {
+                                isURLFocused = false
+                                Task { await navigate() }
+                            }
+
+                        if isURLFocused {
+                            Button {
+                                isURLFocused = false
+                            } label: {
+                                Image(systemName: "keyboard.chevron.compact.down")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 34, height: 34)
+                                    .iosGlassCard(cornerRadius: 17)
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        Button {
+                            isURLFocused = false
+                            Task { await navigate() }
+                        } label: {
+                            Image(systemName: "arrow.right.circle.fill")
+                                .font(.title2)
+                                .foregroundStyle(IOSTheme.accent)
+                        }
+                        .disabled(isLoading)
                     }
-                    .disabled(isLoading)
-                }
-                .padding(.horizontal, 14)
-                .padding(.top, 8)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
 
                 if status.running {
                     HStack(spacing: 8) {
@@ -108,6 +133,7 @@ struct LiveBrowserSheet: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.bottom, 12)
+                }
             }
             .navigationTitle("Live Browser")
             .navigationBarTitleDisplayMode(.inline)

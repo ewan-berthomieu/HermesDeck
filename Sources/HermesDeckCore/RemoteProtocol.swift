@@ -1030,6 +1030,134 @@ public enum MarkdownBlockParser {
     }
 }
 
+// MARK: - Coaching & Wishlist Cleaner (Pure Foundation)
+
+public enum CoachingParser {
+    public static func stripMarkdownNoise(_ raw: String) -> String {
+        var s = raw
+        // Strip markdown links [label](url) -> label
+        if let linkRegex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\([^\)]+\)"#) {
+            let r = NSRange(s.startIndex..<s.endIndex, in: s)
+            s = linkRegex.stringByReplacingMatches(in: s, range: r, withTemplate: "$1")
+        }
+        // Strip bare URLs
+        if let urlRegex = try? NSRegularExpression(pattern: #"https?://\S+"#) {
+            let r = NSRange(s.startIndex..<s.endIndex, in: s)
+            s = urlRegex.stringByReplacingMatches(in: s, range: r, withTemplate: "")
+        }
+        s = s.replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "__", with: "")
+            .replacingOccurrences(of: "`", with: "")
+        while s.contains("  ") {
+            s = s.replacingOccurrences(of: "  ", with: " ")
+        }
+        return s.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "—–·:;,-")))
+    }
+
+    public static func parseWishlistItems(from markdown: String, limit: Int = 10) -> [String] {
+        var text = markdown.replacingOccurrences(of: "\r\n", with: "\n")
+        // Strip HTML comments (<!-- ... -->)
+        if let commentRegex = try? NSRegularExpression(pattern: #"<!--[\s\S]*?-->"#) {
+            let r = NSRange(text.startIndex..<text.endIndex, in: text)
+            text = commentRegex.stringByReplacingMatches(in: text, range: r, withTemplate: "")
+        }
+
+        let lines = text.components(separatedBy: "\n")
+        let headerRegex = try? NSRegularExpression(pattern: #"^\s*\d+\.\s+(.+)$"#)
+        var items: [String] = []
+        var i = 0
+
+        while i < lines.count {
+            let line = lines[i]
+            let range = NSRange(line.startIndex..<line.endIndex, in: line)
+            if let regex = headerRegex,
+               let match = regex.firstMatch(in: line, range: range),
+               let titleRange = Range(match.range(at: 1), in: line) {
+                let title = stripMarkdownNoise(String(line[titleRange]))
+                var statusHint = ""
+                var j = i + 1
+                while j < lines.count {
+                    let sub = lines[j].trimmingCharacters(in: .whitespaces)
+                    let subRange = NSRange(sub.startIndex..<sub.endIndex, in: sub)
+                    if sub.hasPrefix("#") || regex.firstMatch(in: sub, range: subRange) != nil {
+                        break
+                    }
+                    let low = sub.lowercased()
+                    if low.contains("statut") && statusHint.isEmpty {
+                        var cleaned = stripMarkdownNoise(sub)
+                        if let colon = cleaned.firstIndex(of: ":") {
+                            cleaned = String(cleaned[cleaned.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+                        }
+                        for sep in [" — ", " · ", " - ", ". "] {
+                            if let sepRange = cleaned.range(of: sep) {
+                                cleaned = String(cleaned[..<sepRange.lowerBound])
+                                break
+                            }
+                        }
+                        cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !cleaned.isEmpty {
+                            statusHint = String(cleaned.prefix(42))
+                        }
+                    }
+                    j += 1
+                }
+                if !title.isEmpty {
+                    let entry = statusHint.isEmpty ? title : "\(title) · \(statusHint)"
+                    items.append(String(entry.prefix(110)))
+                }
+                i = j
+                continue
+            }
+            i += 1
+        }
+
+        if items.isEmpty {
+            for rawLine in lines {
+                let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+                guard trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") else { continue }
+                let low = trimmed.lowercased()
+                if low.contains("critères") || low.contains("criteres") || low.contains("à rejeter") || low.contains("statut") {
+                    continue
+                }
+                let cleaned = stripMarkdownNoise(String(trimmed.dropFirst(2)))
+                if !cleaned.isEmpty {
+                    items.append(String(cleaned.prefix(100)))
+                }
+            }
+        }
+        return Array(items.prefix(max(1, limit)))
+    }
+
+    public static func isGenuineHealthMemory(subject: String, tags: String, source: String) -> Bool {
+        let src = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if src == "iphone_health" { return true }
+        let sub = subject.lowercased()
+        if src == "iphone_context" && (sub.contains("activité") || sub.contains("activite") || sub.contains("santé") || sub.contains("sante")) {
+            return true
+        }
+        let tokens = tags.lowercased().split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        let allowed: Set<String> = ["healthkit", "health", "sante", "santé", "activity", "activite", "activité", "sommeil", "sport"]
+        return tokens.contains { allowed.contains($0) }
+    }
+
+    public static func isGenuineBudgetMemory(subject: String, tags: String) -> Bool {
+        let sub = subject.lowercased()
+        let blocked = ["file-habits", "cornelius", "proxmox", "homelab", "cluster", "pve", "eve-ng", "docker"]
+        if blocked.contains(where: { sub.contains($0) }) { return false }
+
+        let tokens = tags.lowercased().split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        let budgetTags: Set<String> = [
+            "budget", "finance", "finances", "facture", "factures",
+            "depense", "dépense", "depenses", "dépenses",
+            "abonnement", "abonnements", "salaire", "paie", "banque",
+        ]
+        if tokens.contains(where: { budgetTags.contains($0) }) { return true }
+
+        let subjectHints = ["budget", "facture", "abonnement", "dépense", "depense", "salaire", "paie", "loyer", "impot", "impôt"]
+        return subjectHints.contains(where: { sub.contains($0) })
+    }
+}
+
 // MARK: - Network Helpers (VPN auto-detect, pure Foundation + Darwin)
 
 public enum CompanionNetworkHelpers {

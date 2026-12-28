@@ -179,8 +179,8 @@ struct AgentPlanStrip: View {
                     ForEach(steps) { step in
                         HStack(spacing: 8) {
                             stepIcon(step.status)
-                            Text(step.title)
-                                .font(.caption2.monospaced())
+                            Text(ToolHumanizer.describe(pattern: step.title).title)
+                                .font(.caption2.weight(.medium))
                                 .lineLimit(1)
                             Spacer()
                         }

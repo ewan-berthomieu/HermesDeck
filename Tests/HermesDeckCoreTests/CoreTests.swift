@@ -693,4 +693,35 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(blocks[2], .table(headers: ["Outil", "Statut"], rows: [["Sentinel", "Actif"]]))
         XCTAssertEqual(MarkdownBlockParser.extractArtifactNames(from: md), ["rapport.pdf", "capture.png"])
     }
+
+    func testCoachingParserFiltersNoiseAndCleansWishlist() {
+        let wishlist = """
+        # Wishlist
+
+        1. **Coque MacBook Pro 14" OLED XDR**
+           - **Critères :** compatible A3468 uniquement.
+           - **Statut :** 4 offres qualifiées alertées — https://www.amazon.fr/dp/B0HRZDXHSC blabla long.
+
+        <!-- Exemple :
+        2. **Filament PLA Noir**
+           - **Statut :** actif.
+        -->
+        """
+        let items = CoachingParser.parseWishlistItems(from: wishlist)
+        XCTAssertEqual(items.count, 1)
+        XCTAssertTrue(items[0].contains("Coque MacBook Pro 14\" OLED XDR"))
+        XCTAssertTrue(items[0].contains("4 offres qualifiées"))
+        XCTAssertFalse(items[0].contains("https://"))
+        XCTAssertFalse(items[0].contains("Filament"))
+
+        // Health filter never matches "Passions" substring
+        XCTAssertFalse(CoachingParser.isGenuineHealthMemory(subject: "Passions & Lifestyle", tags: "user,plantes", source: "session"))
+        XCTAssertTrue(CoachingParser.isGenuineHealthMemory(subject: "Santé iPhone 2026-12-28", tags: "iphone,healthkit", source: "iphone_health"))
+        XCTAssertTrue(CoachingParser.isGenuineHealthMemory(subject: "Activité iPhone", tags: "iphone", source: "iphone_context"))
+
+        // Budget filter excludes homelab/cornelius/file-habits
+        XCTAssertFalse(CoachingParser.isGenuineBudgetMemory(subject: "CORNELIUS_INTEGRATION_HOMELAB", tags: "facturation"))
+        XCTAssertFalse(CoachingParser.isGenuineBudgetMemory(subject: "file-habits", tags: "rules"))
+        XCTAssertTrue(CoachingParser.isGenuineBudgetMemory(subject: "Facture fibre décembre", tags: "facture,budget"))
+    }
 }

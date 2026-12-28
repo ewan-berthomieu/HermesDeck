@@ -10,6 +10,7 @@ struct ChatView: View {
     @ObservedObject var voice: VoiceController
 
     @State private var showSessions = false
+    @State private var showPhotoPicker = false
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var showCamera = false
     @State private var showLiveVoice = false
@@ -199,6 +200,7 @@ struct ChatView: View {
                 }
                 .ignoresSafeArea()
             }
+            .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhoto, matching: .images)
             .onChange(of: selectedPhoto) { _, item in
                 guard let item else { return }
                 Task {
@@ -239,19 +241,37 @@ struct ChatView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     if chatVM.messages.isEmpty {
-                        VStack(spacing: 10) {
+                        VStack(spacing: 16) {
                             Image(systemName: "sparkles")
-                                .font(.system(size: 36))
+                                .font(.system(size: 38))
                                 .foregroundStyle(IOSTheme.accent)
-                            Text("Prêt sur \(connection.hostName.isEmpty ? "votre Mac" : connection.hostName)")
-                                .font(.headline)
-                            Text("Conversations partagées avec Hermes Desktop. Dictez, joignez une photo (Muse Vision) ou pilotez vos runs en direct.")
+                            Text("Prêt sur \(connection.hostName.isEmpty ? "ton Mac" : connection.hostName)")
+                                .font(.title3.weight(.semibold))
+                            Text("Pose une question, parle à voix haute ou lance une action rapide.")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                                 .multilineTextAlignment(.center)
+
+                            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                                suggestionChip("Bilan du jour", icon: "sun.max.fill", color: IOSTheme.statusWarn) {
+                                    chatVM.draftText = "Fais-moi un bilan rapide de ma journée, mes rappels et mes priorités."
+                                    chatVM.sendMessage(voice: voice)
+                                }
+                                suggestionChip("Mes factures", icon: "doc.text.fill", color: IOSTheme.secondaryAccent) {
+                                    chatVM.draftText = "Résume mes dernières factures et dépenses importantes."
+                                    chatVM.sendMessage(voice: voice)
+                                }
+                                suggestionChip("Live Browser", icon: "globe", color: IOSTheme.accent) {
+                                    showLiveBrowser = true
+                                }
+                                suggestionChip("Créer une image", icon: "wand.and.stars", color: IOSTheme.gpuColor) {
+                                    showMediaStudio = true
+                                }
+                            }
+                            .padding(.top, 6)
                         }
-                        .padding(.horizontal, 28)
-                        .padding(.top, 70)
+                        .padding(.horizontal, 22)
+                        .padding(.top, 56)
                     } else {
                         ForEach(chatVM.messages) { msg in
                             MessageBubbleView(
@@ -385,7 +405,33 @@ struct ChatView: View {
                     .padding(.horizontal, 4)
                     .padding(.top, 4)
 
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
+                    Menu {
+                        Button { showPhotoPicker = true } label: {
+                            Label("Photo depuis la galerie", systemImage: "photo")
+                        }
+                        Button { showCamera = true } label: {
+                            Label("Prendre une photo", systemImage: "camera")
+                        }
+                        Button { showFileImporter = true } label: {
+                            Label("Importer un document", systemImage: "paperclip")
+                        }
+                        Divider()
+                        Button { showMediaStudio = true } label: {
+                            Label("Créer une image (Studio Média)", systemImage: "wand.and.stars")
+                        }
+                        Button { showLiveBrowser = true } label: {
+                            Label("Live Browser isolé", systemImage: "globe")
+                        }
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 32, height: 32)
+                            .background(Color(uiColor: .tertiarySystemFill), in: Circle())
+                    }
+                    .accessibilityLabel("Ajouter")
+
                     Menu {
                         Picker("Effort", selection: $chatVM.reasoningEffort) {
                             ForEach(efforts, id: \.self) { eff in
@@ -396,23 +442,9 @@ struct ChatView: View {
                         Text(chatVM.reasoningEffort.uppercased())
                             .font(.caption2.weight(.bold).monospaced())
                             .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
+                            .padding(.vertical, 6)
                             .background(IOSTheme.accent.opacity(0.16), in: Capsule())
                             .foregroundStyle(IOSTheme.accent)
-                    }
-
-                    PhotosPicker(selection: $selectedPhoto, matching: .images) {
-                        Image(systemName: "photo")
-                            .font(.body)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Button {
-                        showCamera = true
-                    } label: {
-                        Image(systemName: "camera")
-                            .font(.body)
-                            .foregroundStyle(.secondary)
                     }
 
                     Button {
@@ -421,27 +453,28 @@ struct ChatView: View {
                         }
                     } label: {
                         Image(systemName: voice.isRecording ? "mic.fill" : "mic")
-                            .font(.body)
-                            .foregroundStyle(voice.isRecording ? IOSTheme.statusError : .secondary)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(voice.isRecording ? .white : .secondary)
+                            .frame(width: 32, height: 32)
+                            .background(voice.isRecording ? IOSTheme.statusError : Color(uiColor: .tertiarySystemFill), in: Circle())
                     }
+                    .accessibilityLabel("Dicter")
 
                     Button {
+                        isComposerFocused = false
                         showLiveVoice = true
                     } label: {
-                        Image(systemName: "waveform.circle")
-                            .font(.body)
-                            .foregroundStyle(IOSTheme.accent)
+                        HStack(spacing: 4) {
+                            Image(systemName: "waveform")
+                            Text("Live")
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(IOSTheme.accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(IOSTheme.accent.opacity(0.14), in: Capsule())
                     }
                     .accessibilityLabel("Mode Voix Live")
-
-                    Button {
-                        showFileImporter = true
-                    } label: {
-                        Image(systemName: "paperclip")
-                            .font(.body)
-                            .foregroundStyle(.secondary)
-                    }
-                    .accessibilityLabel("Joindre un document")
 
                     Spacer()
 
@@ -464,7 +497,7 @@ struct ChatView: View {
                         chatVM.sendMessage(voice: voice)
                     } label: {
                         Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 30))
+                            .font(.system(size: 31))
                             .foregroundStyle(IOSTheme.accent)
                     }
                     .disabled(chatVM.isStreaming || (chatVM.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && chatVM.attachedImage == nil))
@@ -513,6 +546,26 @@ struct ChatView: View {
             chatVM.errorMessage = error.localizedDescription
             IOSHaptics.error()
         }
+    }
+
+    private func suggestionChip(_ title: String, icon: String, color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(color)
+                    .frame(width: 26, height: 26)
+                    .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(10)
+            .iosGlassCard(cornerRadius: 14)
+        }
+        .buttonStyle(.plain)
     }
 
     private func errorBanner(_ text: String, onDismiss: @escaping () -> Void) -> some View {
@@ -712,13 +765,14 @@ struct ToolCallRow: View {
             Button {
                 withAnimation(.easeInOut(duration: 0.16)) { expanded.toggle() }
             } label: {
+                let info = ToolHumanizer.describe(pattern: tool.name)
                 HStack(spacing: 8) {
                     statusIcon
-                    Text(tool.name)
-                        .font(.caption.weight(.semibold).monospaced())
+                    Text(info.title)
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                        .truncationMode(.middle)
+                        .truncationMode(.tail)
                     Spacer(minLength: 6)
                     Text(statusLabel)
                         .font(.caption2)
@@ -734,6 +788,9 @@ struct ToolCallRow: View {
             if expanded {
                 ScrollView(.vertical, showsIndicators: true) {
                     VStack(alignment: .leading, spacing: 6) {
+                        Text(tool.name)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.tertiary)
                         if !tool.argsPreview.isEmpty {
                             Text(tool.argsPreview)
                                 .font(.caption2.monospaced())

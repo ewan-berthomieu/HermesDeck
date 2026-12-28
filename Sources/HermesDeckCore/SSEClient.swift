@@ -554,7 +554,8 @@ public actor RemoteClient {
 
     public func generateMedia(_ request: MediaGenerateRequest) async throws -> MediaGenerateResponse {
         let body = try encoder.encode(request)
-        let req = try makeRequest(path: "/api/media/generate", method: "POST", body: body)
+        var req = try makeRequest(path: "/api/media/generate", method: "POST", body: body)
+        req.timeoutInterval = 180
         let data = try await performRaw(req)
         return try decoder.decode(MediaGenerateResponse.self, from: data)
     }

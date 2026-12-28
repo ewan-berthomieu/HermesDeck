@@ -332,6 +332,13 @@ final class ChatViewModel: ObservableObject {
 
     // MARK: - Send & Stream Durable Run
 
+    func sendVoiceMessage(_ text: String, voice: VoiceController) {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        draftText = cleaned
+        sendMessage(voice: voice)
+    }
+
     func sendMessage(voice: VoiceController? = nil) {
         let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let img = attachedImage
@@ -342,6 +349,7 @@ final class ChatViewModel: ObservableObject {
         }
         guard let conn = connection, let client = conn.client else { return }
 
+        let previousRunId = activeRunId
         draftText = ""
         attachedImage = nil
         errorMessage = nil
@@ -361,6 +369,11 @@ final class ChatViewModel: ObservableObject {
         streamTask = Task { [weak self] in
             guard let self else { return }
             do {
+                if let oldRun = previousRunId {
+                    try? await client.stopRun(runId: oldRun, profile: conn.activeProfile)
+                    self.updateRunStatus(oldRun, status: "cancelled", lastEvent: "stopped")
+                }
+
                 if self.activeSession == nil {
                     let created = try await client.createSession(title: String(text.prefix(40)), profile: conn.activeProfile)
                     self.sessions.insert(created, at: 0)
@@ -368,17 +381,38 @@ final class ChatViewModel: ObservableObject {
                 }
                 guard let sessionId = self.activeSession?.id else { return }
 
-                let runId = try await client.startRun(
-                    sessionId: sessionId,
-                    input: text,
-                    imageDataURL: imageDataURL,
-                    reasoningEffort: self.reasoningEffort,
-                    profile: conn.activeProfile
-                )
+                let runId: String
+                let effectiveSessionId: String
+                do {
+                    runId = try await client.startRun(
+                        sessionId: sessionId,
+                        input: text,
+                        imageDataURL: imageDataURL,
+                        reasoningEffort: self.reasoningEffort,
+                        profile: conn.activeProfile
+                    )
+                    effectiveSessionId = sessionId
+                } catch let RemoteClientError.httpStatus(code, _) where code == 409 {
+                    // Active run already owns this session — open a clean sibling session transparently
+                    let freshTitle = "☤ \(String(text.prefix(34)))"
+                    let fresh = try await client.createSession(title: freshTitle, profile: conn.activeProfile)
+                    self.sessions.insert(fresh, at: 0)
+                    self.activeSession = fresh
+                    effectiveSessionId = fresh.id
+                    self.showToast("Nouvelle conversation ouverte")
+                    runId = try await client.startRun(
+                        sessionId: fresh.id,
+                        input: text,
+                        imageDataURL: imageDataURL,
+                        reasoningEffort: self.reasoningEffort,
+                        profile: conn.activeProfile
+                    )
+                }
+
                 self.activeRunId = runId
                 self.upsertRun(HermesRunDTO(
                     runId: runId,
-                    sessionId: sessionId,
+                    sessionId: effectiveSessionId,
                     status: "running",
                     model: "",
                     profile: conn.activeProfile,

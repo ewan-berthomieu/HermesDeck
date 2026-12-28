@@ -8,6 +8,7 @@ final class VoiceController: ObservableObject {
     @Published var isRecording = false
     @Published var isSpeaking = false
     @Published var transcript = ""
+    @Published var audioLevel: Double = 0
     @Published var speakReplies = false
     @Published var useMacNaturalTTS = true
     @Published var errorMessage: String?
@@ -22,6 +23,8 @@ final class VoiceController: ObservableObject {
     private var autoCommitCallback: ((String) -> Void)?
     private var autoCommitSeconds: TimeInterval?
     private var macClient: RemoteClient?
+    private var captureGeneration: Int = 0
+    private var hasCommittedCurrentTurn: Bool = false
 
     func configureMacTTS(client: RemoteClient?) {
         self.macClient = client
@@ -29,11 +32,7 @@ final class VoiceController: ObservableObject {
 
     func toggleRecording(onResult: @escaping (String) -> Void) {
         if isRecording {
-            let finalText = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-            stopRecording()
-            if !finalText.isEmpty {
-                onResult(finalText)
-            }
+            commitCurrentTurnIfNeeded(overrideCallback: onResult)
         } else {
             startRecording(autoCommitAfterSilence: nil, onResult: onResult)
         }
@@ -42,8 +41,10 @@ final class VoiceController: ObservableObject {
     func startRecording(autoCommitAfterSilence: TimeInterval? = nil, onResult: ((String) -> Void)? = nil) {
         errorMessage = nil
         transcript = ""
+        audioLevel = 0
         autoCommitSeconds = autoCommitAfterSilence
         autoCommitCallback = onResult
+        hasCommittedCurrentTurn = false
         stopSpeaking()
 
         Task { @MainActor [weak self] in
@@ -64,6 +65,10 @@ final class VoiceController: ObservableObject {
 
     private func beginAudioCapture() {
         stopRecording(clearAutoCommit: false)
+        captureGeneration += 1
+        let gen = captureGeneration
+        hasCommittedCurrentTurn = false
+
         guard let recognizer, recognizer.isAvailable else {
             errorMessage = "Reconnaissance vocale fr-FR indisponible."
             return
@@ -71,11 +76,17 @@ final class VoiceController: ObservableObject {
 
         let audioSession = AVAudioSession.sharedInstance()
         do {
-            try audioSession.setCategory(.record, mode: .measurement, options: .duckOthers)
+            try audioSession.setCategory(.playAndRecord, mode: .spokenAudio, options: [.defaultToSpeaker, .allowBluetoothHFP, .duckOthers])
             try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
         } catch {
-            errorMessage = "Erreur audio : \(error.localizedDescription)"
-            return
+            // Fallback to pure record category if playAndRecord is rejected by device route
+            do {
+                try audioSession.setCategory(.record, mode: .measurement, options: .duckOthers)
+                try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
+            } catch {
+                errorMessage = "Erreur audio : \(error.localizedDescription)"
+                return
+            }
         }
 
         let req = SFSpeechAudioBufferRecognitionRequest()
@@ -88,7 +99,13 @@ final class VoiceController: ObservableObject {
         let inputNode = audioEngine.inputNode
         let format = inputNode.outputFormat(forBus: 0)
         inputNode.removeTap(onBus: 0)
-        Self.installAudioTap(on: inputNode, format: format, request: req)
+        Self.installAudioTap(on: inputNode, format: format, request: req) { [weak self] level in
+            Task { @MainActor in
+                guard let self, self.captureGeneration == gen, self.isRecording else { return }
+                // Smooth exponential damping for fluid orb motion
+                self.audioLevel = (self.audioLevel * 0.55) + (level * 0.45)
+            }
+        }
 
         audioEngine.prepare()
         do {
@@ -102,35 +119,36 @@ final class VoiceController: ObservableObject {
 
         recognitionTask = Self.startRecognitionTask(recognizer: recognizer, request: req) { [weak self] text, finished in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.captureGeneration == gen, self.isRecording else { return }
                 if let text, !text.isEmpty {
                     self.transcript = text
-                    self.armSilenceTimer()
+                    self.armSilenceTimer(generation: gen)
                 }
-                if finished {
-                    let committed = self.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let cb = self.autoCommitCallback
-                    self.stopRecording()
-                    if !committed.isEmpty, let cb, self.autoCommitSeconds != nil {
-                        cb(committed)
-                    }
+                if finished, self.autoCommitSeconds != nil {
+                    self.commitCurrentTurnIfNeeded()
                 }
             }
         }
     }
 
-    private func armSilenceTimer() {
+    private func armSilenceTimer(generation: Int) {
         silenceTimer?.cancel()
         guard let delay = autoCommitSeconds, delay > 0 else { return }
         silenceTimer = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(delay))
-            guard let self, !Task.isCancelled, self.isRecording else { return }
-            let final = self.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-            let cb = self.autoCommitCallback
-            self.stopRecording()
-            if !final.isEmpty {
-                cb?(final)
-            }
+            guard let self, !Task.isCancelled, self.captureGeneration == generation, self.isRecording else { return }
+            self.commitCurrentTurnIfNeeded()
+        }
+    }
+
+    private func commitCurrentTurnIfNeeded(overrideCallback: ((String) -> Void)? = nil) {
+        guard !hasCommittedCurrentTurn else { return }
+        hasCommittedCurrentTurn = true
+        let finalText = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cb = overrideCallback ?? autoCommitCallback
+        stopRecording(clearAutoCommit: true)
+        if !finalText.isEmpty {
+            cb?(finalText)
         }
     }
 
@@ -145,10 +163,22 @@ final class VoiceController: ObservableObject {
     nonisolated private static func installAudioTap(
         on inputNode: AVAudioInputNode,
         format: AVAudioFormat,
-        request: SFSpeechAudioBufferRecognitionRequest
+        request: SFSpeechAudioBufferRecognitionRequest,
+        onLevel: @escaping @Sendable (Double) -> Void
     ) {
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
             request.append(buffer)
+            guard let channelData = buffer.floatChannelData?[0] else { return }
+            let frameLength = Int(buffer.frameLength)
+            guard frameLength > 0 else { return }
+            var sum: Float = 0
+            for i in 0..<frameLength {
+                let sample = channelData[i]
+                sum += sample * sample
+            }
+            let rms = sqrt(sum / Float(frameLength))
+            let normalized = Double(min(1.0, max(0.0, (rms * 14.0))))
+            onLevel(normalized)
         }
     }
 
@@ -165,6 +195,7 @@ final class VoiceController: ObservableObject {
     }
 
     func stopRecording(clearAutoCommit: Bool = true) {
+        captureGeneration += 1
         silenceTimer?.cancel()
         silenceTimer = nil
         let wasRunning = audioEngine.isRunning || request != nil
@@ -177,6 +208,7 @@ final class VoiceController: ObservableObject {
         request = nil
         recognitionTask = nil
         isRecording = false
+        audioLevel = 0
         if clearAutoCommit {
             autoCommitCallback = nil
             autoCommitSeconds = nil
@@ -222,7 +254,6 @@ final class VoiceController: ObservableObject {
                     }
                     return
                 } catch {
-                    // Fallback seamlessly to local on-device voice
                     self.speakOnDevice(String(clean.prefix(600)))
                 }
             }
