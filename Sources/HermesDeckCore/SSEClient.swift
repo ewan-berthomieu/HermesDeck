@@ -131,19 +131,23 @@ public extension HermesRunEventDTO {
             return .thinkingDelta(str("delta", "preview", "text"))
 
         case "tool.progress":
+            let id = str("tool_call_id", "call_id", "id")
             let name = str("tool_name", "name")
             let delta = str("delta", "preview", "text")
             if name == "_thinking" || name == "thinking" {
                 return .thinkingDelta(delta)
             }
-            return .toolStarted(id: str("tool_call_id", "call_id"), name: name, argsPreview: "", preview: delta)
+            if name.isEmpty && id.isEmpty {
+                return .unknown(type: "tool.progress", raw: String(raw.prefix(200)))
+            }
+            return .toolStarted(id: id, name: name.isEmpty ? "tool" : name, argsPreview: "", preview: delta)
 
         case "tool.started":
             let id = str("tool_call_id", "call_id", "id")
             let name = str("tool_name", "name")
             let args = argsString(payload["args"] ?? json["args"])
             return .toolStarted(
-                id: id.isEmpty ? name : id,
+                id: id,
                 name: name.isEmpty ? "tool" : name,
                 argsPreview: String(args.prefix(400)),
                 preview: str("preview")
@@ -153,7 +157,7 @@ public extension HermesRunEventDTO {
             let id = str("tool_call_id", "call_id", "id")
             let name = str("tool_name", "name")
             return .toolCompleted(
-                id: id.isEmpty ? name : id,
+                id: id,
                 name: name.isEmpty ? "tool" : name,
                 preview: String(str("preview", "result", "output").prefix(600))
             )
@@ -162,7 +166,7 @@ public extension HermesRunEventDTO {
             let id = str("tool_call_id", "call_id", "id")
             let name = str("tool_name", "name")
             return .toolFailed(
-                id: id.isEmpty ? name : id,
+                id: id,
                 name: name.isEmpty ? "tool" : name,
                 preview: String(str("preview", "error", "message").prefix(600))
             )
@@ -478,11 +482,43 @@ public actor RemoteClient {
         let prefix = CompanionNetworkHelpers.profilePrefix(profile)
         let req = try makeRequest(path: "/api/hermes\(prefix)/api/sessions/\(sessionId)/messages")
         let data = try await performRaw(req)
-        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        return Self.decodeSessionMessages(from: data)
+    }
+
+    public static func decodeSessionMessages(from data: Data) -> [HermesMessageDTO] {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
         let rows = (obj["messages"] as? [[String: Any]]) ?? (obj["data"] as? [[String: Any]]) ?? []
-        return rows.enumerated().compactMap { idx, row in
+
+        // First collect tool outputs keyed by tool_call_id
+        var toolOutputs: [String: String] = [:]
+        for row in rows where ((row["role"] as? String) ?? "") == "tool" {
+            let callId = (row["tool_call_id"] as? String) ?? (row["call_id"] as? String) ?? ""
+            guard !callId.isEmpty else { continue }
+            let outText: String
+            if let s = row["content"] as? String {
+                outText = s
+            } else if let parts = row["content"] as? [[String: Any]] {
+                outText = parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
+            } else {
+                outText = ""
+            }
+            toolOutputs[callId] = String(outText.prefix(600))
+        }
+
+        var result: [HermesMessageDTO] = []
+        for (idx, row) in rows.enumerated() {
             let role = (row["role"] as? String) ?? "assistant"
-            let id = (row["id"] as? String) ?? "msg_\(idx)"
+            if role == "tool" { continue }
+
+            let id: String
+            if let s = row["id"] as? String, !s.isEmpty {
+                id = s
+            } else if let n = row["id"] as? NSNumber {
+                id = n.stringValue
+            } else {
+                id = "msg_\(idx)"
+            }
+
             let content: String
             var hasImage = false
             if let s = row["content"] as? String {
@@ -499,25 +535,55 @@ public actor RemoteClient {
             } else {
                 content = ""
             }
+
             let reasoning = (row["reasoning"] as? String) ?? (row["reasoning_content"] as? String) ?? ""
             var tools: [HermesToolCallDTO] = []
             if let tc = row["tool_calls"] as? [[String: Any]] {
                 for call in tc {
                     let fn = call["function"] as? [String: Any]
                     let name = (fn?["name"] as? String) ?? (call["name"] as? String) ?? "tool"
-                    let args = (fn?["arguments"] as? String) ?? ""
+                    let args: String
+                    if let s = fn?["arguments"] as? String {
+                        args = s
+                    } else if let rawArgs = call["arguments"] as? String {
+                        args = rawArgs
+                    } else {
+                        args = ""
+                    }
+                    let callId = (call["id"] as? String) ?? (call["call_id"] as? String) ?? UUID().uuidString
+                    let preview = toolOutputs[callId] ?? ""
                     tools.append(HermesToolCallDTO(
-                        id: (call["id"] as? String) ?? UUID().uuidString,
+                        id: callId,
                         name: name,
-                        argsPreview: String(args.prefix(300)),
+                        argsPreview: String(args.prefix(400)),
+                        resultPreview: preview,
                         status: .completed
                     ))
                 }
             }
-            if content.isEmpty && reasoning.isEmpty && tools.isEmpty && !hasImage { return nil }
-            if role == "tool" { return nil }
-            return HermesMessageDTO(id: id, role: role, content: content, reasoning: reasoning, toolCalls: tools, hasImage: hasImage)
+
+            if content.isEmpty && reasoning.isEmpty && tools.isEmpty && !hasImage { continue }
+
+            // Coalesce consecutive assistant turns containing tool calls into one clean bubble
+            if role == "assistant",
+               var last = result.last,
+               last.role == "assistant",
+               !last.toolCalls.isEmpty || !tools.isEmpty {
+                if !reasoning.isEmpty {
+                    last.reasoning = last.reasoning.isEmpty ? reasoning : (last.reasoning + "\n\n" + reasoning)
+                }
+                if !tools.isEmpty {
+                    last.toolCalls.append(contentsOf: tools)
+                }
+                if !content.isEmpty {
+                    last.content = last.content.isEmpty ? content : (last.content + "\n\n" + content)
+                }
+                result[result.count - 1] = last
+            } else {
+                result.append(HermesMessageDTO(id: id, role: role, content: content, reasoning: reasoning, toolCalls: tools, hasImage: hasImage))
+            }
         }
+        return result
     }
 
     public func deleteSession(sessionId: String, profile: String = "default") async throws {

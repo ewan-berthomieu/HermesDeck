@@ -589,4 +589,57 @@ final class CoreTests: XCTestCase {
             "http://MacBook-Pro.local:8742",
         ])
     }
+
+    func testDecodeSessionMessagesAndToolCallCoalescing() {
+        let json = """
+        {
+          "object": "list",
+          "data": [
+            {"id": 101, "role": "user", "content": "Check status"},
+            {
+              "id": 102,
+              "role": "assistant",
+              "content": "",
+              "reasoning": "Je vérifie.",
+              "tool_calls": [
+                {"id": "call_1", "function": {"name": "terminal", "arguments": "{\\"command\\":\\"uptime\\"}"}}
+              ]
+            },
+            {"id": 103, "role": "tool", "tool_call_id": "call_1", "content": "up 2 days"},
+            {
+              "id": 104,
+              "role": "assistant",
+              "content": "Tout est OK.",
+              "tool_calls": []
+            }
+          ]
+        }
+        """
+        let decoded = RemoteClient.decodeSessionMessages(from: Data(json.utf8))
+        XCTAssertEqual(decoded.count, 2)
+        XCTAssertEqual(decoded[0].id, "101")
+        XCTAssertEqual(decoded[0].role, "user")
+        XCTAssertEqual(decoded[1].role, "assistant")
+        XCTAssertEqual(decoded[1].content, "Tout est OK.")
+        XCTAssertEqual(decoded[1].reasoning, "Je vérifie.")
+        XCTAssertEqual(decoded[1].toolCalls.count, 1)
+        XCTAssertEqual(decoded[1].toolCalls[0].name, "terminal")
+        XCTAssertEqual(decoded[1].toolCalls[0].resultPreview, "up 2 days")
+
+        // Tool progress without id preserves empty id so ViewModel matches running call by name
+        let progFrame = SSEFrame(data: #"{"event":"tool.progress","tool_name":"terminal","delta":"loading..."}"#)
+        if case .toolStarted(let id, let name, _, let preview) = HermesRunEventDTO.parse(frame: progFrame) {
+            XCTAssertEqual(id, "")
+            XCTAssertEqual(name, "terminal")
+            XCTAssertEqual(preview, "loading...")
+        } else {
+            XCTFail("Expected toolStarted for tool.progress")
+        }
+
+        // Empty tool.progress ignored
+        let emptyFrame = SSEFrame(data: #"{"event":"tool.progress","delta":""}"#)
+        if case .unknown = HermesRunEventDTO.parse(frame: emptyFrame) {} else {
+            XCTFail("Expected unknown for empty tool.progress")
+        }
+    }
 }

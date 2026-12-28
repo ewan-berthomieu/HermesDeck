@@ -306,7 +306,9 @@ struct MacDeckView: View {
                 append(&decodeHistory, d)
             }
         } catch {
-            errorMsg = error.localizedDescription
+            if !(error is CancellationError) && (error as? URLError)?.code != .cancelled && !Task.isCancelled {
+                errorMsg = error.localizedDescription
+            }
         }
     }
 
@@ -317,7 +319,9 @@ struct MacDeckView: View {
             showFeedback(res.message)
             IOSHaptics.light()
         } catch {
-            errorMsg = error.localizedDescription
+            if !(error is CancellationError) && (error as? URLError)?.code != .cancelled && !Task.isCancelled {
+                errorMsg = error.localizedDescription
+            }
         }
     }
 

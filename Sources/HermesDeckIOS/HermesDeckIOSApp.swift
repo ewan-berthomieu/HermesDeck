@@ -120,13 +120,20 @@ struct HermesDeckIOSApp: App {
                 Task {
                     await phoneNode.syncContextToBrain(using: connection, force: false)
                     await inbox.refresh(using: connection)
+                    await chatVM.loadSessionsIfNeeded()
+                }
+            }
+            .onChange(of: connection.activeProfile) { _, _ in
+                if connection.isPaired {
+                    chatVM.resetForProfileSwitch()
+                    Task { await chatVM.loadSessions() }
                 }
             }
             .onChange(of: connection.baseURL) { _, newURL in
                 phoneNode.updateConnection(baseURL: newURL, token: connection.token, isPaired: connection.isPaired)
                 if connection.isPaired && !newURL.isEmpty {
                     Task {
-                        await chatVM.loadSessions()
+                        await chatVM.loadSessionsIfNeeded()
                         await inbox.refresh(using: connection)
                     }
                 }
@@ -137,6 +144,7 @@ struct HermesDeckIOSApp: App {
                     Task {
                         await phoneNode.syncContextToBrain(using: connection, force: false)
                         await inbox.refresh(using: connection)
+                        await chatVM.loadSessionsIfNeeded()
                     }
                 }
             }

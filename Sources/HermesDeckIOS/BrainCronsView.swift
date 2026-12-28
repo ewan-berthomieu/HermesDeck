@@ -307,7 +307,9 @@ struct BrainCronsView: View {
             )
             errorMsg = nil
         } catch {
-            errorMsg = error.localizedDescription
+            if !ChatViewModel.isCancellationError(error) && !Task.isCancelled {
+                errorMsg = error.localizedDescription
+            }
         }
     }
 
@@ -316,7 +318,9 @@ struct BrainCronsView: View {
         do {
             crons = try await client.fetchCrons()
         } catch {
-            errorMsg = error.localizedDescription
+            if !ChatViewModel.isCancellationError(error) && !Task.isCancelled {
+                errorMsg = error.localizedDescription
+            }
         }
     }
 

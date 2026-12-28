@@ -22,9 +22,17 @@ final class ChatViewModel: ObservableObject {
     @Published var toastMessage: String?
 
     private var streamTask: Task<Void, Never>?
+    private var sessionLoadTask: Task<Void, Never>?
     private weak var connection: ConnectionManager?
     private weak var inbox: NotificationInboxManager?
     private let runsStorageKey = "hd_recent_runs"
+
+    static func isCancellationError(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlErr = error as? URLError, urlErr.code == .cancelled { return true }
+        let ns = error as NSError
+        return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
+    }
 
     init() {
         loadPersistedRuns()
@@ -39,12 +47,15 @@ final class ChatViewModel: ObservableObject {
 
     func resetForProfileSwitch() {
         streamTask?.cancel()
+        sessionLoadTask?.cancel()
         isStreaming = false
         activeRunId = nil
         activeSession = nil
         messages = []
         pendingApproval = nil
+        pendingReplyContext = nil
         commentary = ""
+        errorMessage = nil
     }
 
     func saveMessageToBrain(_ content: String) {
@@ -79,17 +90,26 @@ final class ChatViewModel: ObservableObject {
 
     // MARK: - Sessions
 
+    func loadSessionsIfNeeded() async {
+        guard !isStreaming, pendingReplyContext == nil else { return }
+        if sessions.isEmpty {
+            await loadSessions()
+        }
+    }
+
     func loadSessions() async {
         guard let conn = connection, let client = conn.client else { return }
         do {
             let list = try await client.listSessions(profile: conn.activeProfile, limit: 50)
             sessions = list
-            if activeSession == nil, let first = list.first {
+            if activeSession == nil, !isStreaming, pendingReplyContext == nil, let first = list.first {
                 await selectSession(first)
             }
             errorMessage = nil
         } catch {
-            errorMessage = error.localizedDescription
+            if !Self.isCancellationError(error) && !Task.isCancelled {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 
@@ -102,7 +122,9 @@ final class ChatViewModel: ObservableObject {
             messages = try await client.fetchSessionMessages(sessionId: session.id, profile: conn.activeProfile)
             errorMessage = nil
         } catch {
-            errorMessage = error.localizedDescription
+            if !Self.isCancellationError(error) && !Task.isCancelled {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 
@@ -115,9 +137,12 @@ final class ChatViewModel: ObservableObject {
             messages = []
             commentary = ""
             pendingApproval = nil
+            errorMessage = nil
             IOSHaptics.light()
         } catch {
-            errorMessage = error.localizedDescription
+            if !Self.isCancellationError(error) && !Task.isCancelled {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 
@@ -135,7 +160,9 @@ final class ChatViewModel: ObservableObject {
                 }
             }
         } catch {
-            errorMessage = error.localizedDescription
+            if !Self.isCancellationError(error) && !Task.isCancelled {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 
@@ -149,9 +176,13 @@ final class ChatViewModel: ObservableObject {
     }
 
     func openNotificationForReply(_ notif: AgentNotificationDTO) {
+        errorMessage = nil
+        sessionLoadTask?.cancel()
         if let sid = notif.sessionId, !sid.isEmpty {
             pendingReplyContext = nil
-            Task { await openSessionById(sid) }
+            sessionLoadTask = Task { [weak self] in
+                await self?.openSessionById(sid)
+            }
         } else {
             activeSession = nil
             messages = []
@@ -224,7 +255,7 @@ final class ChatViewModel: ObservableObject {
                 }
                 self.finishStreaming(runId: runId, status: "completed")
             } catch {
-                if !Task.isCancelled {
+                if !Task.isCancelled && !Self.isCancellationError(error) {
                     self.errorMessage = error.localizedDescription
                     self.isStreaming = false
                     IOSHaptics.error()
@@ -239,6 +270,7 @@ final class ChatViewModel: ObservableObject {
         draftText = ""
         errorMessage = nil
         commentary = ""
+        sessionLoadTask?.cancel()
 
         streamTask?.cancel()
         isStreaming = true
@@ -289,7 +321,7 @@ final class ChatViewModel: ObservableObject {
                 }
                 self.finishStreaming(runId: runId, status: "completed")
             } catch {
-                if !Task.isCancelled {
+                if !Task.isCancelled && !Self.isCancellationError(error) {
                     self.errorMessage = error.localizedDescription
                     self.isStreaming = false
                     IOSHaptics.error()
@@ -360,7 +392,7 @@ final class ChatViewModel: ObservableObject {
                 }
                 self.finishStreaming(runId: runId, status: "completed")
             } catch {
-                if !Task.isCancelled {
+                if !Task.isCancelled && !Self.isCancellationError(error) {
                     self.errorMessage = error.localizedDescription
                     if let rid = self.activeRunId {
                         self.finishStreaming(runId: rid, status: "failed")
@@ -378,6 +410,7 @@ final class ChatViewModel: ObservableObject {
         streamTask?.cancel()
         isStreaming = true
         activeRunId = runId
+        errorMessage = nil
         let assistantId = UUID().uuidString
         messages.append(HermesMessageDTO(id: assistantId, role: "assistant", content: ""))
 
@@ -390,7 +423,7 @@ final class ChatViewModel: ObservableObject {
                 }
                 self.finishStreaming(runId: runId, status: "completed")
             } catch {
-                if !Task.isCancelled {
+                if !Task.isCancelled && !Self.isCancellationError(error) {
                     self.errorMessage = error.localizedDescription
                     self.finishStreaming(runId: runId, status: "failed")
                 }
@@ -461,28 +494,50 @@ final class ChatViewModel: ObservableObject {
             commentary = text
 
         case .toolStarted(let id, let name, let args, let preview):
-            if let ti = messages[idx].toolCalls.firstIndex(where: { $0.id == id }) {
+            let matchIdx: Int? = {
+                if !id.isEmpty, let exact = messages[idx].toolCalls.firstIndex(where: { $0.id == id }) {
+                    return exact
+                }
+                return messages[idx].toolCalls.lastIndex(where: { $0.name == name && $0.status == .running })
+            }()
+            if let ti = matchIdx {
                 messages[idx].toolCalls[ti].status = .running
+                if !args.isEmpty { messages[idx].toolCalls[ti].argsPreview = args }
                 if !preview.isEmpty { messages[idx].toolCalls[ti].resultPreview = preview }
             } else {
-                messages[idx].toolCalls.append(HermesToolCallDTO(id: id, name: name, argsPreview: args, resultPreview: preview, status: .running))
+                let uniqueId = id.isEmpty ? UUID().uuidString : id
+                messages[idx].toolCalls.append(HermesToolCallDTO(id: uniqueId, name: name, argsPreview: args, resultPreview: preview, status: .running))
             }
             updateRunStatus(runId, status: "running", lastEvent: "tool: \(name)")
 
         case .toolCompleted(let id, let name, let preview):
-            if let ti = messages[idx].toolCalls.firstIndex(where: { $0.id == id }) {
+            let matchIdx: Int? = {
+                if !id.isEmpty, let exact = messages[idx].toolCalls.firstIndex(where: { $0.id == id }) {
+                    return exact
+                }
+                return messages[idx].toolCalls.lastIndex(where: { $0.name == name && $0.status == .running })
+            }()
+            if let ti = matchIdx {
                 messages[idx].toolCalls[ti].status = .completed
-                messages[idx].toolCalls[ti].resultPreview = preview
+                if !preview.isEmpty { messages[idx].toolCalls[ti].resultPreview = preview }
             } else {
-                messages[idx].toolCalls.append(HermesToolCallDTO(id: id, name: name, resultPreview: preview, status: .completed))
+                let uniqueId = id.isEmpty ? UUID().uuidString : id
+                messages[idx].toolCalls.append(HermesToolCallDTO(id: uniqueId, name: name, resultPreview: preview, status: .completed))
             }
 
         case .toolFailed(let id, let name, let preview):
-            if let ti = messages[idx].toolCalls.firstIndex(where: { $0.id == id }) {
+            let matchIdx: Int? = {
+                if !id.isEmpty, let exact = messages[idx].toolCalls.firstIndex(where: { $0.id == id }) {
+                    return exact
+                }
+                return messages[idx].toolCalls.lastIndex(where: { $0.name == name && $0.status == .running })
+            }()
+            if let ti = matchIdx {
                 messages[idx].toolCalls[ti].status = .failed
-                messages[idx].toolCalls[ti].resultPreview = preview
+                if !preview.isEmpty { messages[idx].toolCalls[ti].resultPreview = preview }
             } else {
-                messages[idx].toolCalls.append(HermesToolCallDTO(id: id, name: name, resultPreview: preview, status: .failed))
+                let uniqueId = id.isEmpty ? UUID().uuidString : id
+                messages[idx].toolCalls.append(HermesToolCallDTO(id: uniqueId, name: name, resultPreview: preview, status: .failed))
             }
 
         case .subagentStart(let name):

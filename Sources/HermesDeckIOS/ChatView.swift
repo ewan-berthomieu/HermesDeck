@@ -135,12 +135,6 @@ struct ChatView: View {
                     selectedPhoto = nil
                 }
             }
-            .task(id: connection.activeProfile) {
-                if connection.isPaired {
-                    chatVM.resetForProfileSwitch()
-                    await chatVM.loadSessions()
-                }
-            }
         }
     }
 
@@ -195,6 +189,9 @@ struct ChatView: View {
                             .id(msg.id)
                         }
                     }
+                    Color.clear
+                        .frame(height: 1)
+                        .id("chat_bottom_anchor")
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
@@ -206,26 +203,16 @@ struct ChatView: View {
                 isSteerFocused = false
             }
             .onChange(of: chatVM.messages.last?.content) { _, _ in
-                if let last = chatVM.messages.last {
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        proxy.scrollTo(last.id, anchor: .bottom)
-                    }
-                }
+                proxy.scrollTo("chat_bottom_anchor", anchor: .bottom)
             }
             .onChange(of: chatVM.messages.last?.reasoning.count) { _, _ in
-                if let last = chatVM.messages.last {
-                    proxy.scrollTo(last.id, anchor: .bottom)
-                }
+                proxy.scrollTo("chat_bottom_anchor", anchor: .bottom)
             }
             .onChange(of: chatVM.messages.last?.toolCalls.count) { _, _ in
-                if let last = chatVM.messages.last {
-                    proxy.scrollTo(last.id, anchor: .bottom)
-                }
+                proxy.scrollTo("chat_bottom_anchor", anchor: .bottom)
             }
             .onChange(of: chatVM.messages.count) { _, _ in
-                if let last = chatVM.messages.last {
-                    proxy.scrollTo(last.id, anchor: .bottom)
-                }
+                proxy.scrollTo("chat_bottom_anchor", anchor: .bottom)
             }
         }
     }
@@ -521,15 +508,17 @@ struct MessageBubbleView: View {
                             .foregroundStyle(.secondary)
                     }
                     .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .iosGlassCard(cornerRadius: 12)
                 }
 
                 if !isUser && !message.toolCalls.isEmpty {
-                    VStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 6) {
                         ForEach(message.toolCalls) { tool in
                             ToolCallRow(tool: tool)
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
                 if isUser {
@@ -578,6 +567,7 @@ struct MessageBubbleView: View {
                     }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
 
             if !isUser { Spacer(minLength: 24) }
         }
@@ -594,40 +584,80 @@ struct ToolCallRow: View {
     @State private var expanded = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             Button {
-                withAnimation(.snappy) { expanded.toggle() }
+                withAnimation(.easeInOut(duration: 0.16)) { expanded.toggle() }
             } label: {
                 HStack(spacing: 8) {
                     statusIcon
                     Text(tool.name)
                         .font(.caption.weight(.semibold).monospaced())
                         .foregroundStyle(.primary)
-                    Spacer()
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 6)
+                    Text(statusLabel)
+                        .font(.caption2)
+                        .foregroundStyle(statusColor)
                     Image(systemName: expanded ? "chevron.up" : "chevron.down")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+
             if expanded {
-                if !tool.argsPreview.isEmpty {
-                    Text(tool.argsPreview)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if !tool.argsPreview.isEmpty {
+                            Text(tool.argsPreview)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .textSelection(.enabled)
+                        }
+                        if !tool.resultPreview.isEmpty {
+                            if !tool.argsPreview.isEmpty {
+                                Divider().opacity(0.3)
+                            }
+                            Text(tool.resultPreview)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.primary.opacity(0.85))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .textSelection(.enabled)
+                        }
+                        if tool.argsPreview.isEmpty && tool.resultPreview.isEmpty {
+                            Text("Aucun détail disponible.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                if !tool.resultPreview.isEmpty {
-                    Divider().opacity(0.3)
-                    Text(tool.resultPreview)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.primary.opacity(0.85))
-                        .textSelection(.enabled)
-                }
+                .frame(maxHeight: 180)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .iosGlassCard(cornerRadius: 12, tint: tool.status == .failed ? IOSTheme.statusError : nil)
+    }
+
+    private var statusLabel: String {
+        switch tool.status {
+        case .running: return "En cours"
+        case .completed: return "OK"
+        case .failed: return "Erreur"
+        }
+    }
+
+    private var statusColor: Color {
+        switch tool.status {
+        case .running: return .secondary
+        case .completed: return IOSTheme.statusOK
+        case .failed: return IOSTheme.statusError
+        }
     }
 
     @ViewBuilder
