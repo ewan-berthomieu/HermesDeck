@@ -17,8 +17,26 @@ struct ChatView: View {
     @State private var showLiveVoice = false
     @State private var showFileImporter = false
     @State private var previewArtifactURL: URL?
+    @State private var streamingStartedAt: Date?
     @FocusState private var isComposerFocused: Bool
     @FocusState private var isSteerFocused: Bool
+
+    private var liveStatusLabel: String {
+        if let lastAssistant = chatVM.messages.last(where: { $0.role == "assistant" }) {
+            if let runningTool = lastAssistant.toolCalls.last(where: { $0.status == .running }) {
+                return "En cours : \(ToolHumanizer.describe(pattern: runningTool.name).title)…"
+            }
+            if !chatVM.commentary.isEmpty {
+                return chatVM.commentary
+            }
+            if !lastAssistant.content.isEmpty {
+                return "MOX rédige…"
+            }
+        } else if !chatVM.commentary.isEmpty {
+            return chatVM.commentary
+        }
+        return "MOX réfléchit…"
+    }
 
     var body: some View {
         NavigationStack {
@@ -47,19 +65,6 @@ struct ChatView: View {
                     }
 
                     messagesScroll
-
-                    if !chatVM.commentary.isEmpty && chatVM.isStreaming {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.mini)
-                            Text(chatVM.commentary)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                            Spacer()
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 4)
-                    }
 
                     if let ctx = chatVM.pendingReplyContext {
                         HStack(spacing: 10) {
@@ -106,6 +111,25 @@ struct ChatView: View {
                     }
                     .accessibilityLabel("Conversations")
                 }
+                ToolbarItem(placement: .principal) {
+                    VStack(spacing: 1) {
+                        Text(chatVM.activeSession?.title ?? "MOX")
+                            .font(.headline)
+                            .lineLimit(1)
+                        if chatVM.isStreaming {
+                            HStack(spacing: 5) {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .tint(theme.accent)
+                                Text("MOX travaille…")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(theme.accent)
+                            }
+                            .transition(.opacity)
+                        }
+                    }
+                    .animation(.easeInOut(duration: 0.2), value: chatVM.isStreaming)
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         Task { await chatVM.createNewSession() }
@@ -113,6 +137,19 @@ struct ChatView: View {
                         Image(systemName: "square.and.pencil")
                     }
                     .accessibilityLabel("Nouvelle conversation")
+                }
+            }
+            .onChange(of: chatVM.isStreaming) { _, streaming in
+                if streaming {
+                    streamingStartedAt = Date()
+                } else {
+                    streamingStartedAt = nil
+                    IOSHaptics.light()
+                }
+            }
+            .onAppear {
+                if chatVM.isStreaming && streamingStartedAt == nil {
+                    streamingStartedAt = Date()
                 }
             }
             .sheet(isPresented: $showSessions) {
@@ -212,6 +249,27 @@ struct ChatView: View {
                             .id(msg.id)
                         }
                     }
+                    if chatVM.isStreaming {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(theme.accent)
+                            Text(liveStatusLabel)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer(minLength: 8)
+                            if let start = streamingStartedAt {
+                                Text(start, style: .timer)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .iosGlassCard(cornerRadius: 14, tint: theme.accent)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
                     Color.clear
                         .frame(height: 1)
                         .id("chat_bottom_anchor")
@@ -236,6 +294,13 @@ struct ChatView: View {
             }
             .onChange(of: chatVM.messages.count) { _, _ in
                 proxy.scrollTo("chat_bottom_anchor", anchor: .bottom)
+            }
+            .onChange(of: chatVM.isStreaming) { _, streaming in
+                if streaming {
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        proxy.scrollTo("chat_bottom_anchor", anchor: .bottom)
+                    }
+                }
             }
         }
     }
@@ -276,16 +341,6 @@ struct ChatView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel("Fermer le clavier")
                     }
-
-                    Button {
-                        chatVM.stopActiveRun()
-                    } label: {
-                        Image(systemName: "stop.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(IOSTheme.statusError)
-                            .padding(9)
-                    }
-                    .iosGlassPill(tint: IOSTheme.statusError)
                 }
                 .padding(.horizontal, 12)
             }
@@ -392,7 +447,20 @@ struct ChatView: View {
                     .accessibilityLabel("Fermer le clavier")
                 }
 
-                if hasContent || chatVM.isStreaming {
+                if chatVM.isStreaming {
+                    Button {
+                        isComposerFocused = false
+                        isSteerFocused = false
+                        chatVM.stopActiveRun()
+                    } label: {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(IOSTheme.statusError, in: Circle())
+                    }
+                    .accessibilityLabel("Arrêter")
+                } else if hasContent {
                     Button {
                         isComposerFocused = false
                         chatVM.sendMessage(voice: voice)
@@ -401,9 +469,8 @@ struct ChatView: View {
                             .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(theme.onAccent)
                             .frame(width: 34, height: 34)
-                            .background(chatVM.isStreaming ? theme.accent.opacity(0.45) : theme.accent, in: Circle())
+                            .background(theme.accent, in: Circle())
                     }
-                    .disabled(chatVM.isStreaming)
                     .accessibilityLabel("Envoyer")
                 } else {
                     Button {
@@ -635,13 +702,7 @@ struct MessageBubbleView: View {
                     .padding(.vertical, 10)
                     .background(theme.accent, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 } else {
-                    if message.content.isEmpty && isStreaming {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text("Réflexion…").font(.caption).foregroundStyle(.secondary)
-                        }
-                        .padding(.vertical, 6)
-                    } else if !message.content.isEmpty {
+                    if !message.content.isEmpty {
                         MarkdownMessageView(
                             text: message.content,
                             onCopy: { msg in onCopied?(msg) },
