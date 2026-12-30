@@ -460,6 +460,57 @@ public struct HermesRunDTO: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+public struct HermesRunStatusDTO: Codable, Equatable, Sendable {
+    public var runId: String
+    public var status: String
+    public var sessionId: String?
+    public var finalResponse: String?
+    public var error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case runId = "run_id"
+        case status
+        case sessionId = "session_id"
+        case output
+        case finalResponse = "final_response"
+        case error
+    }
+
+    public init(
+        runId: String,
+        status: String,
+        sessionId: String? = nil,
+        finalResponse: String? = nil,
+        error: String? = nil
+    ) {
+        self.runId = runId
+        self.status = status
+        self.sessionId = sessionId
+        self.finalResponse = finalResponse
+        self.error = error
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.runId = (try? c.decode(String.self, forKey: .runId)) ?? ""
+        self.status = (try? c.decode(String.self, forKey: .status)) ?? ""
+        self.sessionId = try? c.decodeIfPresent(String.self, forKey: .sessionId)
+        let out = try? c.decodeIfPresent(String.self, forKey: .output)
+        let fin = try? c.decodeIfPresent(String.self, forKey: .finalResponse)
+        self.finalResponse = (out?.isEmpty == false) ? out : fin
+        self.error = try? c.decodeIfPresent(String.self, forKey: .error)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(runId, forKey: .runId)
+        try c.encode(status, forKey: .status)
+        try c.encodeIfPresent(sessionId, forKey: .sessionId)
+        try c.encodeIfPresent(finalResponse, forKey: .finalResponse)
+        try c.encodeIfPresent(error, forKey: .error)
+    }
+}
+
 public enum HermesRunEventDTO: Equatable, Sendable {
     case runStarted(runId: String?, sessionId: String?)
     case messageDelta(String)

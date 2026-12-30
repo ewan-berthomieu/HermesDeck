@@ -766,4 +766,26 @@ final class CoreTests: XCTestCase {
         XCTAssertNil(decodedResp.artifact)
         XCTAssertEqual(decodedResp.imageBase64, "iVBORw0KGgo=")
     }
+
+    func testSSEFrameIDAndRunStatusDecoding() throws {
+        var parser = SSEParser()
+        XCTAssertNil(parser.feed(line: "id: 17"))
+        XCTAssertNil(parser.feed(line: "event: message.delta"))
+        XCTAssertNil(parser.feed(line: #"data: {"delta":"suite"}"#))
+        let frame = parser.feed(line: "")
+        XCTAssertEqual(frame?.id, "17")
+        XCTAssertEqual(frame?.event, "message.delta")
+
+        let outputJSON = Data(#"{"run_id":"run_1","status":"completed","session_id":"s1","output":"Réponse finale"}"#.utf8)
+        let st1 = try JSONDecoder().decode(HermesRunStatusDTO.self, from: outputJSON)
+        XCTAssertEqual(st1.runId, "run_1")
+        XCTAssertEqual(st1.status, "completed")
+        XCTAssertEqual(st1.sessionId, "s1")
+        XCTAssertEqual(st1.finalResponse, "Réponse finale")
+
+        let finalRespJSON = Data(#"{"run_id":"run_2","status":"failed","error":"boom"}"#.utf8)
+        let st2 = try JSONDecoder().decode(HermesRunStatusDTO.self, from: finalRespJSON)
+        XCTAssertEqual(st2.status, "failed")
+        XCTAssertEqual(st2.error, "boom")
+    }
 }

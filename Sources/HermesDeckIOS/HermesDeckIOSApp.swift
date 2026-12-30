@@ -201,11 +201,13 @@ struct HermesDeckIOSApp: App {
                     inbox.refreshAuthStatus()
                     Task {
                         await connection.checkHealth()
+                        await chatVM.handleAppDidBecomeActive()
                         await phoneNode.syncContextToBrain(using: connection, force: false)
                         await inbox.refresh(using: connection)
                     }
                     phoneNode.reconnectIfNeeded()
                 } else if phase == .background {
+                    chatVM.handleAppDidEnterBackground()
                     inbox.scheduleBackgroundRefresh()
                 }
             }

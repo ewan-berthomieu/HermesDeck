@@ -239,6 +239,7 @@ public actor RemoteClient {
     public var baseURL: String
     public var token: String
     private let session: URLSession
+    private let streamSession: URLSession
     private let decoder: JSONDecoder
     private let encoder: JSONEncoder
 
@@ -250,6 +251,11 @@ public actor RemoteClient {
         cfg.timeoutIntervalForResource = 3600
         cfg.waitsForConnectivity = false
         self.session = URLSession(configuration: cfg)
+        let sCfg = URLSessionConfiguration.default
+        sCfg.timeoutIntervalForRequest = 300
+        sCfg.timeoutIntervalForResource = 7200
+        sCfg.waitsForConnectivity = true
+        self.streamSession = URLSession(configuration: sCfg)
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601
         self.decoder = dec
@@ -824,10 +830,38 @@ public actor RemoteClient {
         return runId
     }
 
+    public func fetchRunStatus(runId: String, profile: String = "default") async throws -> HermesRunStatusDTO {
+        let prefix = CompanionNetworkHelpers.profilePrefix(profile)
+        let req = try makeRequest(path: "/api/hermes\(prefix)/v1/runs/\(runId)", method: "GET")
+        let data = try await performRaw(req)
+        return try decoder.decode(HermesRunStatusDTO.self, from: data)
+    }
+
     public func streamRunEvents(runId: String, profile: String = "default") -> AsyncThrowingStream<HermesRunEventDTO, Error> {
+        let raw = streamRunEventsWithIDs(runId: runId, profile: profile, lastEventId: nil)
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    for try await item in raw {
+                        continuation.yield(item.event)
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    public func streamRunEventsWithIDs(
+        runId: String,
+        profile: String = "default",
+        lastEventId: String? = nil
+    ) -> AsyncThrowingStream<(event: HermesRunEventDTO, eventId: String?), Error> {
         let prefix = CompanionNetworkHelpers.profilePrefix(profile)
         let path = "/api/hermes\(prefix)/v1/runs/\(runId)/events"
-        return streamSSE(path: path, method: "GET", body: nil)
+        return streamSSEWithIDs(path: path, method: "GET", body: nil, lastEventId: lastEventId)
     }
 
     public func streamSessionChat(
@@ -875,9 +909,31 @@ public actor RemoteClient {
     }
 
     private func streamSSE(path: String, method: String, body: Data?) -> AsyncThrowingStream<HermesRunEventDTO, Error> {
+        let raw = streamSSEWithIDs(path: path, method: method, body: body, lastEventId: nil)
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    for try await item in raw {
+                        continuation.yield(item.event)
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private func streamSSEWithIDs(
+        path: String,
+        method: String,
+        body: Data?,
+        lastEventId: String?
+    ) -> AsyncThrowingStream<(event: HermesRunEventDTO, eventId: String?), Error> {
         let currentBase = baseURL
         let currentToken = token
-        let urlSession = session
+        let urlSession = streamSession
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
@@ -888,6 +944,9 @@ public actor RemoteClient {
                     req.httpMethod = method
                     req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                     req.setValue("Bearer \(currentToken)", forHTTPHeaderField: "Authorization")
+                    if let lastEventId, !lastEventId.isEmpty {
+                        req.setValue(lastEventId, forHTTPHeaderField: "Last-Event-ID")
+                    }
                     if let body {
                         req.httpBody = body
                         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -910,7 +969,7 @@ public actor RemoteClient {
                             let line = String(decoding: lineBytes, as: UTF8.self)
                             lineBytes.removeAll(keepingCapacity: true)
                             if let frame = parser.feed(line: line) {
-                                continuation.yield(HermesRunEventDTO.parse(frame: frame))
+                                continuation.yield((event: HermesRunEventDTO.parse(frame: frame), eventId: frame.id))
                             }
                         } else {
                             lineBytes.append(byte)
@@ -919,11 +978,11 @@ public actor RemoteClient {
                     if !lineBytes.isEmpty {
                         let line = String(decoding: lineBytes, as: UTF8.self)
                         if let frame = parser.feed(line: line) {
-                            continuation.yield(HermesRunEventDTO.parse(frame: frame))
+                            continuation.yield((event: HermesRunEventDTO.parse(frame: frame), eventId: frame.id))
                         }
                     }
                     if let trailing = parser.flush() {
-                        continuation.yield(HermesRunEventDTO.parse(frame: trailing))
+                        continuation.yield((event: HermesRunEventDTO.parse(frame: trailing), eventId: trailing.id))
                     }
                     continuation.finish()
                 } catch {

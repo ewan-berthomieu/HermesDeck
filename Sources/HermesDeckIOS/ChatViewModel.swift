@@ -23,6 +23,10 @@ final class ChatViewModel: ObservableObject {
 
     private var streamTask: Task<Void, Never>?
     private var sessionLoadTask: Task<Void, Never>?
+    private var activeRunSessionId: String?
+    private var activeAssistantMessageId: String?
+    private var lastEventId: String?
+    private var pausedForBackground = false
     private weak var connection: ConnectionManager?
     private weak var inbox: NotificationInboxManager?
     private let runsStorageKey = "hd_recent_runs"
@@ -32,6 +36,22 @@ final class ChatViewModel: ObservableObject {
         if let urlErr = error as? URLError, urlErr.code == .cancelled { return true }
         let ns = error as NSError
         return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
+    }
+
+    static func isTransientNetworkError(_ error: Error) -> Bool {
+        if let urlErr = error as? URLError {
+            switch urlErr.code {
+            case .timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost, .dataNotAllowed:
+                return true
+            default:
+                return false
+            }
+        }
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain {
+            return [NSURLErrorTimedOut, NSURLErrorNetworkConnectionLost, NSURLErrorNotConnectedToInternet, NSURLErrorCannotConnectToHost, NSURLErrorDataNotAllowed].contains(ns.code)
+        }
+        return false
     }
 
     init() {
@@ -50,12 +70,270 @@ final class ChatViewModel: ObservableObject {
         sessionLoadTask?.cancel()
         isStreaming = false
         activeRunId = nil
+        activeRunSessionId = nil
+        activeAssistantMessageId = nil
+        lastEventId = nil
+        pausedForBackground = false
         activeSession = nil
         messages = []
         pendingApproval = nil
         pendingReplyContext = nil
         commentary = ""
         errorMessage = nil
+    }
+
+    // MARK: - Background / Foreground Seamless Resume
+
+    func handleAppDidEnterBackground() {
+        guard isStreaming, activeRunId != nil else { return }
+        pausedForBackground = true
+        streamTask?.cancel()
+        streamTask = nil
+        commentary = "MOX continue en arrière-plan…"
+    }
+
+    func handleAppDidBecomeActive() async {
+        guard let conn = connection, let client = conn.client else { return }
+
+        if let rid = activeRunId {
+            pausedForBackground = false
+            errorMessage = nil
+            let sid = activeRunSessionId ?? activeSession?.id
+            let profile = conn.activeProfile
+            let assistantId = activeAssistantMessageId ?? {
+                if let last = messages.last, last.role == "assistant" { return last.id }
+                let created = UUID().uuidString
+                messages.append(HermesMessageDTO(id: created, role: "assistant", content: ""))
+                return created
+            }()
+
+            do {
+                let st = try await client.fetchRunStatus(runId: rid, profile: profile)
+                let norm = st.status.lowercased()
+                let effectiveSid = sid ?? st.sessionId
+                switch norm {
+                case "completed":
+                    if let effectiveSid, !effectiveSid.isEmpty,
+                       let refreshed = try? await client.fetchSessionMessages(sessionId: effectiveSid, profile: profile),
+                       !refreshed.isEmpty {
+                        messages = refreshed
+                    } else if let fin = st.finalResponse, !fin.isEmpty,
+                              let idx = messages.firstIndex(where: { $0.id == assistantId }),
+                              messages[idx].content.isEmpty {
+                        messages[idx].content = fin
+                    }
+                    finishStreaming(runId: rid, status: "completed")
+                    await loadSessions()
+                case "cancelled", "interrupted", "stopped":
+                    if let effectiveSid, !effectiveSid.isEmpty,
+                       let refreshed = try? await client.fetchSessionMessages(sessionId: effectiveSid, profile: profile),
+                       !refreshed.isEmpty {
+                        messages = refreshed
+                    }
+                    finishStreaming(runId: rid, status: "cancelled")
+                case "failed":
+                    if let effectiveSid, !effectiveSid.isEmpty,
+                       let refreshed = try? await client.fetchSessionMessages(sessionId: effectiveSid, profile: profile),
+                       !refreshed.isEmpty {
+                        messages = refreshed
+                    }
+                    errorMessage = st.error ?? "Exécution échouée"
+                    finishStreaming(runId: rid, status: "failed")
+                default:
+                    // Still running / queued / waiting_for_approval -> resume SSE from lastEventId
+                    isStreaming = true
+                    commentary = "Reprise de la réponse…"
+                    activeRunSessionId = effectiveSid
+                    activeAssistantMessageId = assistantId
+                    startResilientStream(
+                        runId: rid,
+                        sessionId: effectiveSid,
+                        assistantId: assistantId,
+                        profile: profile,
+                        voice: nil
+                    )
+                }
+            } catch let RemoteClientError.httpStatus(code, _) where code == 404 {
+                if let sid, !sid.isEmpty,
+                   let refreshed = try? await client.fetchSessionMessages(sessionId: sid, profile: profile),
+                   !refreshed.isEmpty {
+                    messages = refreshed
+                }
+                finishStreaming(runId: rid, status: "completed")
+                await loadSessions()
+            } catch {
+                // Network may still be waking up; retry silently once via resilient stream
+                if Self.isTransientNetworkError(error) {
+                    isStreaming = true
+                    commentary = "Reconnexion…"
+                    startResilientStream(
+                        runId: rid,
+                        sessionId: sid,
+                        assistantId: assistantId,
+                        profile: profile,
+                        voice: nil
+                    )
+                }
+            }
+            return
+        }
+
+        pausedForBackground = false
+        guard let sess = activeSession, !isStreaming else { return }
+        if let refreshed = try? await client.fetchSessionMessages(sessionId: sess.id, profile: conn.activeProfile),
+           !refreshed.isEmpty,
+           activeSession?.id == sess.id,
+           !isStreaming {
+            let prevSig = messages.map { "\($0.role):\($0.content.count):\($0.toolCalls.count)" }
+            let nextSig = refreshed.map { "\($0.role):\($0.content.count):\($0.toolCalls.count)" }
+            if prevSig != nextSig {
+                messages = refreshed
+                errorMessage = nil
+            }
+        }
+    }
+
+    private func startResilientStream(
+        runId: String,
+        sessionId: String?,
+        assistantId: String,
+        profile: String,
+        voice: VoiceController?
+    ) {
+        streamTask?.cancel()
+        activeRunId = runId
+        activeRunSessionId = sessionId
+        activeAssistantMessageId = assistantId
+        isStreaming = true
+
+        streamTask = Task { [weak self] in
+            guard let self else { return }
+            await self.consumeRunStream(
+                runId: runId,
+                sessionId: sessionId,
+                assistantId: assistantId,
+                profile: profile,
+                voice: voice
+            )
+        }
+    }
+
+    private func consumeRunStream(
+        runId: String,
+        sessionId: String?,
+        assistantId: String,
+        profile: String,
+        voice: VoiceController?
+    ) async {
+        guard let client = connection?.client else { return }
+        var sawTerminal = false
+
+        for attempt in 0..<4 {
+            if Task.isCancelled || pausedForBackground { return }
+
+            if attempt > 0 {
+                try? await Task.sleep(for: .milliseconds(900 * attempt))
+                if Task.isCancelled || pausedForBackground { return }
+
+                // Check authoritative status before reconnecting SSE
+                do {
+                    let st = try await client.fetchRunStatus(runId: runId, profile: profile)
+                    let norm = st.status.lowercased()
+                    let effSid = sessionId ?? st.sessionId
+                    if norm == "completed" {
+                        if let effSid, !effSid.isEmpty,
+                           let refreshed = try? await client.fetchSessionMessages(sessionId: effSid, profile: profile),
+                           !refreshed.isEmpty {
+                            messages = refreshed
+                        } else if let fin = st.finalResponse, !fin.isEmpty,
+                                  let idx = messages.firstIndex(where: { $0.id == assistantId }),
+                                  messages[idx].content.isEmpty {
+                            messages[idx].content = fin
+                        }
+                        finishStreaming(runId: runId, status: "completed")
+                        IOSHaptics.success()
+                        return
+                    } else if ["cancelled", "interrupted", "stopped"].contains(norm) {
+                        if let effSid, !effSid.isEmpty,
+                           let refreshed = try? await client.fetchSessionMessages(sessionId: effSid, profile: profile),
+                           !refreshed.isEmpty {
+                            messages = refreshed
+                        }
+                        finishStreaming(runId: runId, status: "cancelled")
+                        return
+                    } else if norm == "failed" {
+                        errorMessage = st.error ?? "Exécution échouée"
+                        finishStreaming(runId: runId, status: "failed")
+                        IOSHaptics.error()
+                        return
+                    }
+                } catch let RemoteClientError.httpStatus(code, _) where code == 404 {
+                    if let sessionId, !sessionId.isEmpty,
+                       let refreshed = try? await client.fetchSessionMessages(sessionId: sessionId, profile: profile),
+                       !refreshed.isEmpty {
+                        messages = refreshed
+                    }
+                    finishStreaming(runId: runId, status: "completed")
+                    return
+                } catch {
+                    // Continue to next retry if transient
+                    if attempt == 3 {
+                        if !pausedForBackground && UIApplication.shared.applicationState == .active {
+                            errorMessage = error.localizedDescription
+                            finishStreaming(runId: runId, status: "failed")
+                            IOSHaptics.error()
+                        }
+                        return
+                    }
+                    continue
+                }
+            }
+
+            do {
+                let stream = await client.streamRunEventsWithIDs(
+                    runId: runId,
+                    profile: profile,
+                    lastEventId: lastEventId
+                )
+                for try await item in stream {
+                    if Task.isCancelled || pausedForBackground { return }
+                    if let eid = item.eventId, !eid.isEmpty {
+                        lastEventId = eid
+                    }
+                    if case .runCompleted = item.event { sawTerminal = true }
+                    if case .runFailed = item.event { sawTerminal = true }
+                    if case .runCancelled = item.event { sawTerminal = true }
+                    self.handleEvent(item.event, assistantId: assistantId, runId: runId, voice: voice)
+                }
+
+                if Task.isCancelled || pausedForBackground { return }
+                if sawTerminal { return }
+
+                // Stream closed cleanly without terminal event -> verify status on next iteration
+                continue
+            } catch {
+                if Task.isCancelled || Self.isCancellationError(error) || pausedForBackground { return }
+                if UIApplication.shared.applicationState != .active {
+                    pausedForBackground = true
+                    commentary = "MOX continue en arrière-plan…"
+                    return
+                }
+                if Self.isTransientNetworkError(error) && attempt < 3 {
+                    commentary = "Reconnexion…"
+                    continue
+                }
+                // Non-transient or retries exhausted: try one final message reload before failing
+                if let sessionId, !sessionId.isEmpty,
+                   let refreshed = try? await client.fetchSessionMessages(sessionId: sessionId, profile: profile),
+                   !refreshed.isEmpty {
+                    messages = refreshed
+                }
+                errorMessage = error.localizedDescription
+                finishStreaming(runId: runId, status: "failed")
+                IOSHaptics.error()
+                return
+            }
+        }
     }
 
     func saveMessageToBrain(_ content: String) {
@@ -239,6 +517,10 @@ final class ChatViewModel: ObservableObject {
                     profile: conn.activeProfile
                 )
                 self.activeRunId = runId
+                self.activeRunSessionId = targetSessionId
+                self.activeAssistantMessageId = assistantId
+                self.lastEventId = nil
+                self.pausedForBackground = false
                 self.upsertRun(HermesRunDTO(
                     runId: runId,
                     sessionId: targetSessionId,
@@ -249,13 +531,15 @@ final class ChatViewModel: ObservableObject {
                     startedAt: Date()
                 ))
 
-                let stream = await client.streamRunEvents(runId: runId, profile: conn.activeProfile)
-                for try await event in stream {
-                    self.handleEvent(event, assistantId: assistantId, runId: runId, voice: voice)
-                }
-                self.finishStreaming(runId: runId, status: "completed")
+                await self.consumeRunStream(
+                    runId: runId,
+                    sessionId: targetSessionId,
+                    assistantId: assistantId,
+                    profile: conn.activeProfile,
+                    voice: voice
+                )
             } catch {
-                if !Task.isCancelled && !Self.isCancellationError(error) {
+                if !Task.isCancelled && !Self.isCancellationError(error) && !self.pausedForBackground {
                     self.errorMessage = error.localizedDescription
                     self.isStreaming = false
                     IOSHaptics.error()
@@ -305,6 +589,10 @@ final class ChatViewModel: ObservableObject {
                     profile: conn.activeProfile
                 )
                 self.activeRunId = runId
+                self.activeRunSessionId = targetSessionId
+                self.activeAssistantMessageId = assistantId
+                self.lastEventId = nil
+                self.pausedForBackground = false
                 self.upsertRun(HermesRunDTO(
                     runId: runId,
                     sessionId: targetSessionId,
@@ -315,13 +603,15 @@ final class ChatViewModel: ObservableObject {
                     startedAt: Date()
                 ))
 
-                let stream = await client.streamRunEvents(runId: runId, profile: conn.activeProfile)
-                for try await event in stream {
-                    self.handleEvent(event, assistantId: assistantId, runId: runId, voice: nil)
-                }
-                self.finishStreaming(runId: runId, status: "completed")
+                await self.consumeRunStream(
+                    runId: runId,
+                    sessionId: targetSessionId,
+                    assistantId: assistantId,
+                    profile: conn.activeProfile,
+                    voice: nil
+                )
             } catch {
-                if !Task.isCancelled && !Self.isCancellationError(error) {
+                if !Task.isCancelled && !Self.isCancellationError(error) && !self.pausedForBackground {
                     self.errorMessage = error.localizedDescription
                     self.isStreaming = false
                     IOSHaptics.error()
@@ -410,6 +700,10 @@ final class ChatViewModel: ObservableObject {
                 }
 
                 self.activeRunId = runId
+                self.activeRunSessionId = effectiveSessionId
+                self.activeAssistantMessageId = assistantId
+                self.lastEventId = nil
+                self.pausedForBackground = false
                 self.upsertRun(HermesRunDTO(
                     runId: runId,
                     sessionId: effectiveSessionId,
@@ -420,13 +714,15 @@ final class ChatViewModel: ObservableObject {
                     startedAt: Date()
                 ))
 
-                let stream = await client.streamRunEvents(runId: runId, profile: conn.activeProfile)
-                for try await event in stream {
-                    self.handleEvent(event, assistantId: assistantId, runId: runId, voice: voice)
-                }
-                self.finishStreaming(runId: runId, status: "completed")
+                await self.consumeRunStream(
+                    runId: runId,
+                    sessionId: effectiveSessionId,
+                    assistantId: assistantId,
+                    profile: conn.activeProfile,
+                    voice: voice
+                )
             } catch {
-                if !Task.isCancelled && !Self.isCancellationError(error) {
+                if !Task.isCancelled && !Self.isCancellationError(error) && !self.pausedForBackground {
                     self.errorMessage = error.localizedDescription
                     if let rid = self.activeRunId {
                         self.finishStreaming(runId: rid, status: "failed")
@@ -440,29 +736,26 @@ final class ChatViewModel: ObservableObject {
     }
 
     func reconnectRun(runId: String) {
-        guard let conn = connection, let client = conn.client else { return }
+        guard let conn = connection else { return }
         streamTask?.cancel()
         isStreaming = true
         activeRunId = runId
+        pausedForBackground = false
         errorMessage = nil
-        let assistantId = UUID().uuidString
-        messages.append(HermesMessageDTO(id: assistantId, role: "assistant", content: ""))
-
-        streamTask = Task { [weak self] in
-            guard let self else { return }
-            do {
-                let stream = await client.streamRunEvents(runId: runId, profile: conn.activeProfile)
-                for try await event in stream {
-                    self.handleEvent(event, assistantId: assistantId, runId: runId, voice: nil)
-                }
-                self.finishStreaming(runId: runId, status: "completed")
-            } catch {
-                if !Task.isCancelled && !Self.isCancellationError(error) {
-                    self.errorMessage = error.localizedDescription
-                    self.finishStreaming(runId: runId, status: "failed")
-                }
-            }
+        let assistantId: String
+        if let last = messages.last, last.role == "assistant", activeAssistantMessageId == last.id {
+            assistantId = last.id
+        } else {
+            assistantId = UUID().uuidString
+            messages.append(HermesMessageDTO(id: assistantId, role: "assistant", content: ""))
         }
+        startResilientStream(
+            runId: runId,
+            sessionId: activeSession?.id,
+            assistantId: assistantId,
+            profile: conn.activeProfile,
+            voice: nil
+        )
     }
 
     func steerActiveRun() {
@@ -616,8 +909,12 @@ final class ChatViewModel: ObservableObject {
     private func finishStreaming(runId: String, status: String) {
         isStreaming = false
         commentary = ""
+        pausedForBackground = false
         if activeRunId == runId {
             activeRunId = nil
+            activeRunSessionId = nil
+            activeAssistantMessageId = nil
+            lastEventId = nil
         }
         updateRunStatus(runId, status: status, lastEvent: status)
     }
