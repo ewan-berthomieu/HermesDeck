@@ -726,14 +726,14 @@ final class CoreTests: XCTestCase {
     }
 
     func testVoiceTextCleanerSentenceSplitterAndMediaDTOs() throws {
-        let raw = "<think>Analyse interne.</think>\n**Salut Ewan !** Voici [ton lien](https://example.com) et `code` :\n```py\nprint(1)\n```\nTout tourne."
+        let raw = "<think>Analyse interne.</think>\n**Salut Alex !** Voici [ton lien](https://example.com) et `code` :\n```py\nprint(1)\n```\nTout tourne."
         let cleaned = VoiceTextCleaner.cleanForSpeech(raw)
         XCTAssertFalse(cleaned.contains("<think>"))
         XCTAssertFalse(cleaned.contains("Analyse interne"))
         XCTAssertFalse(cleaned.contains("https://"))
         XCTAssertFalse(cleaned.contains("**"))
         XCTAssertFalse(cleaned.contains("print(1)"))
-        XCTAssertTrue(cleaned.contains("Salut Ewan !"))
+        XCTAssertTrue(cleaned.contains("Salut Alex !"))
         XCTAssertTrue(cleaned.contains("ton lien"))
 
         var buffer = "Bonjour, tout est parfaitement opérationnel sur ton Mac ! Veux-tu autre chose ? Suite en"
