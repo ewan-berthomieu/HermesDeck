@@ -898,8 +898,13 @@ public actor RemoteClient {
         ]
         if let imageDataURL, !imageDataURL.isEmpty {
             bodyObj["input"] = [
-                ["type": "text", "text": input.isEmpty ? "Analyse cette image." : input],
-                ["type": "image_url", "image_url": ["url": imageDataURL]],
+                [
+                    "role": "user",
+                    "content": [
+                        ["type": "text", "text": input.isEmpty ? "Analyse cette image." : input],
+                        ["type": "image_url", "image_url": ["url": imageDataURL]],
+                    ],
+                ]
             ]
         } else {
             bodyObj["input"] = input
