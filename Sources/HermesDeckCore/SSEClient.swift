@@ -741,7 +741,19 @@ public actor RemoteClient {
         if let title, !title.isEmpty { payload["title"] = title }
         let body = try JSONSerialization.data(withJSONObject: payload)
         let req = try makeRequest(path: "/api/hermes\(prefix)/api/sessions", method: "POST", body: body)
-        let data = try await performRaw(req)
+        let data: Data
+        do {
+            data = try await performRaw(req)
+        } catch let RemoteClientError.httpStatus(400, msg) where msg.contains("invalid_title") || msg.contains("already in use") {
+            let suffix = String(UUID().uuidString.prefix(4)).lowercased()
+            var retryPayload: [String: Any] = [:]
+            if let title, !title.isEmpty {
+                retryPayload["title"] = "\(title.prefix(60)) · \(suffix)"
+            }
+            let retryBody = try JSONSerialization.data(withJSONObject: retryPayload)
+            let retryReq = try makeRequest(path: "/api/hermes\(prefix)/api/sessions", method: "POST", body: retryBody)
+            data = try await performRaw(retryReq)
+        }
         guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw RemoteClientError.decodingFailed("session create")
         }
