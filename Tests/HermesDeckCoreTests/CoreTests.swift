@@ -586,6 +586,8 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(candidates, [
             "http://192.168.50.10:8742",
             "http://10.20.30.40:8742",
+            "http://192.168.20.149:8742",
+            "http://10.0.0.1:8742",
             "http://MacBook-Pro.local:8742",
         ])
     }
@@ -842,5 +844,19 @@ final class CoreTests: XCTestCase {
         """.utf8)
         let ps = try dec.decode([ProactiveProposalDTO].self, from: pJSON)
         XCTAssertEqual(ps.first?.priority, 8)
+    }
+
+    func testCandidateURLsIncludesDiscoveredAndPermanentRelays() {
+        let cands = CompanionNetworkHelpers.candidateURLs(
+            baseURL: "http://192.168.1.99:8742",
+            fallbackURLs: ["http://10.0.0.2:8742"],
+            hostName: "MacBook Pro",
+            discoveredURLs: ["http://192.168.1.153:8742"]
+        )
+        XCTAssertEqual(cands.first, "http://192.168.1.99:8742")
+        XCTAssertTrue(cands.contains("http://192.168.1.153:8742"))
+        XCTAssertTrue(cands.contains("http://192.168.20.149:8742"))
+        XCTAssertTrue(cands.contains("http://10.0.0.1:8742"))
+        XCTAssertTrue(cands.contains("http://MacBook-Pro.local:8742"))
     }
 }

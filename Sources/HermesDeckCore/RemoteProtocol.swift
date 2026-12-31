@@ -1592,8 +1592,19 @@ public enum CompanionNetworkHelpers {
         return "http://\(cleaned):\(safePort)"
     }
 
-    /// Deduplicates `[baseURL] + fallbackURLs + [derived Bonjour URL]`, preserving priority order.
-    public static func candidateURLs(baseURL: String, fallbackURLs: [String], hostName: String) -> [String] {
+    public static let defaultRelayURLs: [String] = [
+        "http://192.168.20.149:8742",
+        "http://10.0.0.1:8742",
+    ]
+
+    /// Deduplicates `[baseURL] + discoveredURLs + fallbackURLs + relayURLs + [derived Bonjour URL]`, preserving priority order.
+    public static func candidateURLs(
+        baseURL: String,
+        fallbackURLs: [String],
+        hostName: String,
+        discoveredURLs: [String] = [],
+        relayURLs: [String] = defaultRelayURLs
+    ) -> [String] {
         var result: [String] = []
         var seen = Set<String>()
         func append(_ raw: String) {
@@ -1603,8 +1614,14 @@ public enum CompanionNetworkHelpers {
             result.append(norm)
         }
         append(baseURL)
+        for d in discoveredURLs {
+            append(d)
+        }
         for fb in fallbackURLs {
             append(fb)
+        }
+        for r in relayURLs {
+            append(r)
         }
         let refPort = URLComponents(string: normalizedBaseURL(baseURL))?.port
             ?? fallbackURLs.compactMap { URLComponents(string: normalizedBaseURL($0))?.port }.first
@@ -1613,5 +1630,15 @@ public enum CompanionNetworkHelpers {
             append(mdns)
         }
         return result
+    }
+}
+
+public struct CompanionEndpointsDTO: Codable, Equatable, Sendable {
+    public var urls: [String]
+    public var hostName: String?
+
+    public init(urls: [String] = [], hostName: String? = nil) {
+        self.urls = urls
+        self.hostName = hostName
     }
 }

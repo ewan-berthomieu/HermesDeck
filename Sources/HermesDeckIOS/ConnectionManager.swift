@@ -1,11 +1,13 @@
 import Foundation
 import HermesDeckCore
+import Network
 import UIKit
 
 @MainActor
 final class ConnectionManager: ObservableObject {
     @Published var baseURL: String = ""
     @Published var fallbackURLs: [String] = []
+    @Published var discoveredURLs: [String] = []
     @Published var token: String = ""
     @Published var hostName: String = ""
     @Published var isPaired: Bool = false
@@ -18,6 +20,12 @@ final class ConnectionManager: ObservableObject {
 
     private(set) var client: RemoteClient?
     private var healthTask: Task<Void, Never>?
+    private var pathMonitor: NWPathMonitor?
+    private var pathDebounceTask: Task<Void, Never>?
+    private var bonjourBrowser: NWBrowser?
+    private var bonjourResolvers: [String: NWConnection] = [:]
+    private var lastEndpointsSync: Date = .distantPast
+    private let netQueue = DispatchQueue(label: "ai.mox.ios.network", qos: .utility)
 
     enum Keys {
         static let baseURL = "companion_base_url"
@@ -41,6 +49,7 @@ final class ConnectionManager: ObservableObject {
             self.hostName = savedHost
             self.isPaired = true
             self.client = RemoteClient(baseURL: savedURL, token: savedToken)
+            startNetworkObservers()
             startHealthLoop()
         } else {
             self.showPairingSheet = true
@@ -58,11 +67,11 @@ final class ConnectionManager: ObservableObject {
         IOSHaptics.light()
     }
 
-    /// Tries `payload.baseURL` and every URL in `payload.fallbackURLs` with a fast 5 s timeout.
-    /// Automatically picks whichever route (LAN Wi-Fi or WireGuard VPN) responds first.
+    /// Tries `payload.baseURL`, every fallback, and permanent relay URLs with a fast 5 s timeout.
+    /// Automatically picks whichever route (LAN Wi-Fi, Bonjour, Relay, or WireGuard VPN) responds first.
     func pair(with payload: PairingPayload) async throws {
         var candidates: [String] = []
-        for raw in [payload.baseURL] + payload.fallbackURLs {
+        for raw in [payload.baseURL] + discoveredURLs + payload.fallbackURLs + CompanionNetworkHelpers.defaultRelayURLs {
             let norm = CompanionNetworkHelpers.normalizedBaseURL(raw)
             if !norm.isEmpty && !candidates.contains(norm) {
                 candidates.append(norm)
@@ -86,7 +95,6 @@ final class ConnectionManager: ObservableObject {
                 IOSHaptics.success()
                 return
             } catch let err as RemoteClientError {
-                // Invalid/expired code won't succeed on another interface — stop immediately!
                 if case .unauthorized = err {
                     throw err
                 }
@@ -110,7 +118,7 @@ final class ConnectionManager: ObservableObject {
         } else {
             let testClient = RemoteClient(baseURL: normalized, token: trimmed, timeout: 5)
             let snap = try await testClient.fetchSnapshot()
-            applyCredentials(url: normalized, fallbackURLs: [], token: trimmed, hostName: snap.hostName)
+            applyCredentials(url: normalized, fallbackURLs: CompanionNetworkHelpers.defaultRelayURLs, token: trimmed, hostName: snap.hostName)
             isOnline = true
             lastError = nil
             IOSHaptics.success()
@@ -120,12 +128,14 @@ final class ConnectionManager: ObservableObject {
     func disconnect() {
         healthTask?.cancel()
         healthTask = nil
+        stopNetworkObservers()
         KeychainStore.delete(key: Keys.baseURL)
         KeychainStore.delete(key: Keys.fallbackURLs)
         KeychainStore.delete(key: Keys.token)
         KeychainStore.delete(key: Keys.hostName)
         baseURL = ""
         fallbackURLs = []
+        discoveredURLs = []
         token = ""
         hostName = ""
         isPaired = false
@@ -150,14 +160,19 @@ final class ConnectionManager: ObservableObject {
             isOnline = true
             latencyMs = ms
             lastError = nil
+            await refreshEndpointsIfNeeded()
             return
         } catch {
             lastError = error.localizedDescription
         }
 
-        // 2. Parallel auto-failover across VPN, LAN, and DHCP-proof Bonjour `.local` URL
-        let candidates = Self.candidateURLs(baseURL: baseURL, fallbackURLs: fallbackURLs, hostName: hostName)
-            .filter { $0 != baseURL }
+        // 2. Parallel auto-failover across Bonjour-discovered, fallbacks, permanent LXC102 relays & `.local`
+        let candidates = Self.candidateURLs(
+            baseURL: baseURL,
+            fallbackURLs: fallbackURLs,
+            hostName: hostName,
+            discoveredURLs: discoveredURLs
+        ).filter { $0 != baseURL }
         let currentToken = token
 
         let winner = await withTaskGroup(of: (url: String, latencyMs: Int)?.self) { group -> (url: String, latencyMs: Int)? in
@@ -191,11 +206,34 @@ final class ConnectionManager: ObservableObject {
             isOnline = true
             latencyMs = winner.latencyMs
             lastError = nil
+            await refreshEndpointsIfNeeded(force: true)
             return
         }
 
         isOnline = false
         latencyMs = nil
+    }
+
+    private func refreshEndpointsIfNeeded(force: Bool = false) async {
+        guard let client, force || Date().timeIntervalSince(lastEndpointsSync) > 60 else { return }
+        lastEndpointsSync = Date()
+        guard let info = try? await client.fetchEndpoints() else { return }
+        var merged: [String] = []
+        var seen = Set<String>()
+        for raw in fallbackURLs + info.urls + CompanionNetworkHelpers.defaultRelayURLs {
+            let norm = CompanionNetworkHelpers.normalizedBaseURL(raw)
+            if !norm.isEmpty && norm != CompanionNetworkHelpers.normalizedBaseURL(baseURL) && seen.insert(norm).inserted {
+                merged.append(norm)
+            }
+        }
+        if merged != fallbackURLs {
+            fallbackURLs = merged
+            KeychainStore.save(key: Keys.fallbackURLs, value: Self.encodeURLList(merged))
+        }
+        if let hn = info.hostName, !hn.isEmpty, hn != hostName {
+            hostName = hn
+            KeychainStore.save(key: Keys.hostName, value: hn)
+        }
     }
 
     private func applyCredentials(url: String, fallbackURLs: [String], token: String, hostName: String) {
@@ -210,6 +248,7 @@ final class ConnectionManager: ObservableObject {
         KeychainStore.save(key: Keys.token, value: token)
         KeychainStore.save(key: Keys.hostName, value: hostName)
         self.client = RemoteClient(baseURL: url, token: token)
+        startNetworkObservers()
         startHealthLoop()
     }
 
@@ -223,8 +262,130 @@ final class ConnectionManager: ObservableObject {
         }
     }
 
-    nonisolated static func candidateURLs(baseURL: String, fallbackURLs: [String], hostName: String) -> [String] {
-        CompanionNetworkHelpers.candidateURLs(baseURL: baseURL, fallbackURLs: fallbackURLs, hostName: hostName)
+    // MARK: - Live Network Monitoring (NWPathMonitor) & Bonjour Discovery (_mox._tcp)
+
+    private func startNetworkObservers() {
+        if pathMonitor == nil {
+            let monitor = NWPathMonitor()
+            monitor.pathUpdateHandler = { [weak self] _ in
+                Task { @MainActor in
+                    self?.scheduleNetworkReprobe()
+                }
+            }
+            monitor.start(queue: netQueue)
+            pathMonitor = monitor
+        }
+
+        if bonjourBrowser == nil {
+            let params = NWParameters()
+            params.includePeerToPeer = true
+            let browser = NWBrowser(for: .bonjour(type: "_mox._tcp", domain: "local."), using: params)
+            browser.browseResultsChangedHandler = { [weak self] results, _ in
+                Task { @MainActor in
+                    self?.handleBonjourResults(results)
+                }
+            }
+            browser.start(queue: netQueue)
+            bonjourBrowser = browser
+        }
+    }
+
+    private func stopNetworkObservers() {
+        pathDebounceTask?.cancel()
+        pathDebounceTask = nil
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        bonjourBrowser?.cancel()
+        bonjourBrowser = nil
+        for (_, conn) in bonjourResolvers {
+            conn.cancel()
+        }
+        bonjourResolvers.removeAll()
+    }
+
+    private func scheduleNetworkReprobe() {
+        pathDebounceTask?.cancel()
+        pathDebounceTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            await self?.checkHealth()
+        }
+    }
+
+    private func handleBonjourResults(_ results: Set<NWBrowser.Result>) {
+        for result in results {
+            guard case .service(let name, let type, let domain, _) = result.endpoint else { continue }
+            let key = "\(name).\(type).\(domain)"
+            if bonjourResolvers[key] != nil { continue }
+            let conn = NWConnection(to: result.endpoint, using: .tcp)
+            bonjourResolvers[key] = conn
+            conn.stateUpdateHandler = { [weak self, key] state in
+                switch state {
+                case .ready:
+                    var resolvedURL: String?
+                    if let remote = conn.currentPath?.remoteEndpoint,
+                       case .hostPort(let host, let port) = remote {
+                        let portNum = Int(port.rawValue)
+                        switch host {
+                        case .ipv4(let addr):
+                            let ip = "\(addr)".split(separator: "%").first.map(String.init) ?? ""
+                            if !ip.isEmpty && CompanionNetworkHelpers.isPrivateOrTunnelIPv4(ip) {
+                                resolvedURL = "http://\(ip):\(portNum)"
+                            }
+                        case .name(let hostStr, _):
+                            let cleaned = hostStr.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                            if !cleaned.isEmpty {
+                                resolvedURL = "http://\(cleaned):\(portNum)"
+                            }
+                        default:
+                            break
+                        }
+                    }
+                    conn.cancel()
+                    Task { @MainActor in
+                        self?.bonjourResolvers.removeValue(forKey: key)
+                        if let u = resolvedURL {
+                            self?.recordDiscoveredURL(u)
+                        }
+                    }
+                case .failed, .cancelled:
+                    Task { @MainActor in
+                        self?.bonjourResolvers.removeValue(forKey: key)
+                    }
+                default:
+                    break
+                }
+            }
+            conn.start(queue: netQueue)
+        }
+    }
+
+    private func recordDiscoveredURL(_ url: String) {
+        let norm = CompanionNetworkHelpers.normalizedBaseURL(url)
+        guard !norm.isEmpty else { return }
+        if !discoveredURLs.contains(norm) {
+            discoveredURLs.insert(norm, at: 0)
+            if discoveredURLs.count > 6 {
+                discoveredURLs.removeLast()
+            }
+        }
+        if !isOnline {
+            scheduleNetworkReprobe()
+        }
+    }
+
+    nonisolated static func candidateURLs(
+        baseURL: String,
+        fallbackURLs: [String],
+        hostName: String,
+        discoveredURLs: [String] = []
+    ) -> [String] {
+        CompanionNetworkHelpers.candidateURLs(
+            baseURL: baseURL,
+            fallbackURLs: fallbackURLs,
+            hostName: hostName,
+            discoveredURLs: discoveredURLs
+        )
     }
 
     nonisolated static func derivedBonjourURL(hostName: String, referenceURL: String) -> String? {

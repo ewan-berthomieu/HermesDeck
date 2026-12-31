@@ -340,6 +340,12 @@ public actor RemoteClient {
         return try decoder.decode(BrainStatsDTO.self, from: data)
     }
 
+    public func fetchEndpoints() async throws -> CompanionEndpointsDTO {
+        let req = try makeRequest(path: "/api/endpoints")
+        let data = try await performRaw(req)
+        return try decoder.decode(CompanionEndpointsDTO.self, from: data)
+    }
+
     public func fetchBrainGraph(query: String? = nil, limit: Int = 80) async throws -> BrainGraphDTO {
         var comps = URLComponents(string: baseURL + "/api/brain/graph")
         var items: [URLQueryItem] = [URLQueryItem(name: "limit", value: String(limit))]
