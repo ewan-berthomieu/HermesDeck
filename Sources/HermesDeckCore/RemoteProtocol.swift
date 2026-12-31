@@ -216,6 +216,7 @@ public struct BrainMemoryDTO: Codable, Equatable, Identifiable, Sendable {
     public var importance: Int
     public var source: String
     public var createdAt: String
+    public var eventDate: String?
 
     public init(
         id: Int,
@@ -225,7 +226,8 @@ public struct BrainMemoryDTO: Codable, Equatable, Identifiable, Sendable {
         tags: String,
         importance: Int,
         source: String,
-        createdAt: String
+        createdAt: String,
+        eventDate: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -235,6 +237,7 @@ public struct BrainMemoryDTO: Codable, Equatable, Identifiable, Sendable {
         self.importance = importance
         self.source = source
         self.createdAt = createdAt
+        self.eventDate = eventDate
     }
 
     public init(from item: MemoryItem) {
@@ -258,12 +261,26 @@ public struct BrainStatsDTO: Codable, Equatable, Sendable {
     public var active: Int
     public var archived: Int
     public var edges: Int
+    public var memoryLinks: Int?
+    public var openQuestions: Int?
+    public var openProposals: Int?
     public var byKind: [String: Int]
 
-    public init(active: Int = 0, archived: Int = 0, edges: Int = 0, byKind: [String: Int] = [:]) {
+    public init(
+        active: Int = 0,
+        archived: Int = 0,
+        edges: Int = 0,
+        memoryLinks: Int? = nil,
+        openQuestions: Int? = nil,
+        openProposals: Int? = nil,
+        byKind: [String: Int] = [:]
+    ) {
         self.active = active
         self.archived = archived
         self.edges = edges
+        self.memoryLinks = memoryLinks
+        self.openQuestions = openQuestions
+        self.openProposals = openProposals
         self.byKind = byKind
     }
 
@@ -273,6 +290,62 @@ public struct BrainStatsDTO: Codable, Equatable, Sendable {
         self.edges = stats.edges
         self.byKind = stats.byKind
     }
+}
+
+public struct BrainEdgeDTO: Codable, Equatable, Identifiable, Sendable {
+    public var id: Int
+    public var src: String
+    public var rel: String
+    public var dst: String
+    public var evidence: String?
+    public var confidence: Double?
+    public var createdAt: String?
+}
+
+public struct MemoryLinkDTO: Codable, Equatable, Identifiable, Sendable {
+    public var id: Int
+    public var srcId: Int
+    public var srcSubject: String
+    public var dstId: Int
+    public var dstSubject: String
+    public var rel: String
+    public var rationale: String?
+    public var strength: Double?
+    public var createdAt: String?
+}
+
+public struct BrainGraphDTO: Codable, Equatable, Sendable {
+    public var edges: [BrainEdgeDTO]
+    public var memoryLinks: [MemoryLinkDTO]
+
+    public init(edges: [BrainEdgeDTO] = [], memoryLinks: [MemoryLinkDTO] = []) {
+        self.edges = edges
+        self.memoryLinks = memoryLinks
+    }
+}
+
+public struct BrainQuestionDTO: Codable, Equatable, Identifiable, Sendable {
+    public var id: Int
+    public var question: String
+    public var context: String
+    public var category: String
+    public var suggestedOptions: [String]
+    public var relatedMemoryIds: [Int]
+    public var status: String
+    public var answer: String
+    public var createdAt: String?
+}
+
+public struct ProactiveProposalDTO: Codable, Equatable, Identifiable, Sendable {
+    public var id: Int
+    public var title: String
+    public var summary: String
+    public var rationale: String
+    public var actionPlan: String
+    public var category: String
+    public var priority: Int
+    public var status: String
+    public var createdAt: String?
 }
 
 public struct CronJobDTO: Codable, Equatable, Identifiable, Sendable {
@@ -1063,10 +1136,76 @@ public struct AgentPlanStepDTO: Identifiable, Equatable, Sendable {
 
 // MARK: - Rich Markdown Block Parser (Pure Foundation)
 
+public struct ImmichMediaCardDTO: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var type: String
+    public var date: String
+    public var city: String
+    public var caption: String
+    public var timecode: Double?
+    public var snippet: String
+    public var immichUrl: String
+
+    public var isVideo: Bool { type.uppercased() == "VIDEO" }
+
+    enum CodingKeys: String, CodingKey {
+        case id, type, date, city, caption, timecode, snippet
+        case immichUrl = "immich_url"
+        case immichUrlCamel = "immichUrl"
+    }
+
+    public init(
+        id: String,
+        type: String = "IMAGE",
+        date: String = "",
+        city: String = "",
+        caption: String = "",
+        timecode: Double? = nil,
+        snippet: String = "",
+        immichUrl: String = ""
+    ) {
+        self.id = id
+        self.type = type
+        self.date = date
+        self.city = city
+        self.caption = caption
+        self.timecode = timecode
+        self.snippet = snippet
+        self.immichUrl = immichUrl
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        type = try c.decodeIfPresent(String.self, forKey: .type) ?? "IMAGE"
+        date = try c.decodeIfPresent(String.self, forKey: .date) ?? ""
+        city = try c.decodeIfPresent(String.self, forKey: .city) ?? ""
+        caption = try c.decodeIfPresent(String.self, forKey: .caption) ?? ""
+        timecode = try c.decodeIfPresent(Double.self, forKey: .timecode)
+        snippet = try c.decodeIfPresent(String.self, forKey: .snippet) ?? ""
+        immichUrl = try c.decodeIfPresent(String.self, forKey: .immichUrl)
+            ?? c.decodeIfPresent(String.self, forKey: .immichUrlCamel)
+            ?? ""
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(type, forKey: .type)
+        try c.encode(date, forKey: .date)
+        try c.encode(city, forKey: .city)
+        try c.encode(caption, forKey: .caption)
+        try c.encodeIfPresent(timecode, forKey: .timecode)
+        try c.encode(snippet, forKey: .snippet)
+        try c.encode(immichUrl, forKey: .immichUrl)
+    }
+}
+
 public enum MarkdownBlock: Equatable, Sendable {
     case prose(String)
     case code(language: String, code: String)
     case table(headers: [String], rows: [[String]])
+    case immichGallery([ImmichMediaCardDTO])
 }
 
 public enum MarkdownBlockParser {
@@ -1101,7 +1240,15 @@ public enum MarkdownBlockParser {
                     codeLines.append(lines[i])
                     i += 1
                 }
-                blocks.append(.code(language: lang, code: codeLines.joined(separator: "\n")))
+                let rawCode = codeLines.joined(separator: "\n")
+                if lang.lowercased() == "mox-immich",
+                   let data = rawCode.data(using: .utf8),
+                   let cards = try? JSONDecoder().decode([ImmichMediaCardDTO].self, from: data),
+                   !cards.isEmpty {
+                    blocks.append(.immichGallery(cards))
+                } else {
+                    blocks.append(.code(language: lang, code: rawCode))
+                }
                 continue
             }
 

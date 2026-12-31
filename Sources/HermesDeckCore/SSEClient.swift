@@ -340,6 +340,72 @@ public actor RemoteClient {
         return try decoder.decode(BrainStatsDTO.self, from: data)
     }
 
+    public func fetchBrainGraph(query: String? = nil, limit: Int = 80) async throws -> BrainGraphDTO {
+        var comps = URLComponents(string: baseURL + "/api/brain/graph")
+        var items: [URLQueryItem] = [URLQueryItem(name: "limit", value: String(limit))]
+        if let query, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            items.append(URLQueryItem(name: "q", value: query))
+        }
+        comps?.queryItems = items
+        guard let url = comps?.url else { throw RemoteClientError.invalidURL }
+        var req = URLRequest(url: url)
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let data = try await performRaw(req)
+        return try decoder.decode(BrainGraphDTO.self, from: data)
+    }
+
+    public func fetchBrainQuestions(status: String = "open") async throws -> [BrainQuestionDTO] {
+        var comps = URLComponents(string: baseURL + "/api/brain/questions")
+        comps?.queryItems = [URLQueryItem(name: "status", value: status)]
+        guard let url = comps?.url else { throw RemoteClientError.invalidURL }
+        var req = URLRequest(url: url)
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let data = try await performRaw(req)
+        return try decoder.decode([BrainQuestionDTO].self, from: data)
+    }
+
+    public func answerBrainQuestion(id: Int, answer: String) async throws -> RemoteActionResponse {
+        let body = try JSONSerialization.data(withJSONObject: ["answer": answer])
+        let req = try makeRequest(path: "/api/brain/questions/\(id)/answer", method: "POST", body: body)
+        let data = try await performRaw(req)
+        return try decoder.decode(RemoteActionResponse.self, from: data)
+    }
+
+    public func dismissBrainQuestion(id: Int) async throws -> RemoteActionResponse {
+        let req = try makeRequest(path: "/api/brain/questions/\(id)/dismiss", method: "POST", body: Data("{}".utf8))
+        let data = try await performRaw(req)
+        return try decoder.decode(RemoteActionResponse.self, from: data)
+    }
+
+    public func fetchBrainProposals(status: String = "open") async throws -> [ProactiveProposalDTO] {
+        var comps = URLComponents(string: baseURL + "/api/brain/proposals")
+        comps?.queryItems = [URLQueryItem(name: "status", value: status)]
+        guard let url = comps?.url else { throw RemoteClientError.invalidURL }
+        var req = URLRequest(url: url)
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let data = try await performRaw(req)
+        return try decoder.decode([ProactiveProposalDTO].self, from: data)
+    }
+
+    public func updateBrainProposalStatus(id: Int, status: String) async throws -> RemoteActionResponse {
+        let body = try JSONSerialization.data(withJSONObject: ["status": status])
+        let req = try makeRequest(path: "/api/brain/proposals/\(id)/status", method: "POST", body: body)
+        let data = try await performRaw(req)
+        return try decoder.decode(RemoteActionResponse.self, from: data)
+    }
+
+    public func triggerBrainDeepLink() async throws -> RemoteActionResponse {
+        let req = try makeRequest(path: "/api/brain/deep-link", method: "POST", body: Data("{}".utf8))
+        let data = try await performRaw(req)
+        return try decoder.decode(RemoteActionResponse.self, from: data)
+    }
+
+    public func triggerBrainProactiveRun() async throws -> RemoteActionResponse {
+        let req = try makeRequest(path: "/api/brain/proactive/run", method: "POST", body: Data("{}".utf8))
+        let data = try await performRaw(req)
+        return try decoder.decode(RemoteActionResponse.self, from: data)
+    }
+
     public func fetchBrainMemories(kind: String? = nil, query: String? = nil, limit: Int = 200) async throws -> [BrainMemoryDTO] {
         var comps = URLComponents(string: baseURL + "/api/brain/memories")
         var items: [URLQueryItem] = [URLQueryItem(name: "limit", value: String(limit))]

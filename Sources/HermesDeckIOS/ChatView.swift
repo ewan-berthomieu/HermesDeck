@@ -242,6 +242,8 @@ struct ChatView: View {
                             MessageBubbleView(
                                 message: msg,
                                 isStreaming: chatVM.isStreaming && msg.id == chatVM.messages.last?.id,
+                                baseURL: connection.baseURL,
+                                authToken: connection.token,
                                 onSaveToBrain: { content in chatVM.saveMessageToBrain(content) },
                                 onCopied: { msg in chatVM.showToast(msg) },
                                 onOpenArtifact: { name in Task { await openArtifactByName(name) } }
@@ -630,6 +632,8 @@ struct MessageBubbleView: View {
     @EnvironmentObject private var theme: IOSThemeStore
     let message: HermesMessageDTO
     let isStreaming: Bool
+    var baseURL: String = ""
+    var authToken: String = ""
     var onSaveToBrain: ((String) -> Void)? = nil
     var onCopied: ((String) -> Void)? = nil
     var onOpenArtifact: ((String) -> Void)? = nil
@@ -705,6 +709,8 @@ struct MessageBubbleView: View {
                     if !message.content.isEmpty {
                         MarkdownMessageView(
                             text: message.content,
+                            baseURL: baseURL,
+                            authToken: authToken,
                             onCopy: { msg in onCopied?(msg) },
                             onOpenArtifact: onOpenArtifact
                         )

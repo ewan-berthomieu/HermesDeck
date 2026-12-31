@@ -8,10 +8,16 @@ struct BrainCronsView: View {
     var initialSegment: Int = 0
     var embeddedBrainOnly: Bool = false
     var embeddedCronsOnly: Bool = false
+    var onAskMox: ((String) -> Void)? = nil
 
     @State private var segment = 0
+    @State private var brainSubTab = 0 // 0 = Souvenirs, 1 = Relations, 2 = Questions & Idées
     @State private var stats = BrainStatsDTO()
     @State private var memories: [BrainMemoryDTO] = []
+    @State private var brainGraph = BrainGraphDTO()
+    @State private var questions: [BrainQuestionDTO] = []
+    @State private var proposals: [ProactiveProposalDTO] = []
+    @State private var questionAnswers: [Int: String] = [:]
     @State private var crons: [CronJobDTO] = []
     @State private var query = ""
     @State private var selectedKind = "all"
@@ -328,6 +334,249 @@ struct BrainCronsView: View {
     }
 
     private var brainContent: some View {
+        let qCount = questions.count + proposals.count
+        return VStack(spacing: 8) {
+            Picker("Section cerveau", selection: $brainSubTab) {
+                Text("Souvenirs").tag(0)
+                Text("Relations").tag(1)
+                Text(qCount > 0 ? "Idées (\(qCount))" : "Idées").tag(2)
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+
+            if brainSubTab == 1 {
+                brainGraphContent
+            } else if brainSubTab == 2 {
+                brainProactiveContent
+            } else {
+                brainMemoriesContent
+            }
+        }
+    }
+
+    private var brainGraphContent: some View {
+        List {
+            Section {
+                Button {
+                    Task { await triggerDeepLink() }
+                } label: {
+                    HStack {
+                        Image(systemName: "point.3.connected.trianglepath.dotted")
+                            .foregroundStyle(theme.accent)
+                        Text("Enrichir les liens du graphe")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                    }
+                }
+            }
+
+            if !brainGraph.memoryLinks.isEmpty {
+                Section("Liens entre souvenirs (\(brainGraph.memoryLinks.count))") {
+                    ForEach(brainGraph.memoryLinks) { link in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Text(link.srcSubject.isEmpty ? "#\(link.srcId)" : link.srcSubject)
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                                Text(link.rel)
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .iosGlassPill(tint: theme.accent)
+                                Text(link.dstSubject.isEmpty ? "#\(link.dstId)" : link.dstSubject)
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                            if let rat = link.rationale, !rat.isEmpty {
+                                Text(rat)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 3)
+                    }
+                }
+            }
+
+            Section("Relations d'entités (\(brainGraph.edges.count))") {
+                if brainGraph.edges.isEmpty {
+                    Text("Aucune relation enregistrée.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(brainGraph.edges) { edge in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Text(edge.src)
+                                    .font(.caption.weight(.semibold))
+                                Text(edge.rel)
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .iosGlassPill(tint: theme.secondaryAccent)
+                                Text(edge.dst)
+                                    .font(.caption.weight(.semibold))
+                            }
+                            if let ev = edge.evidence, !ev.isEmpty {
+                                Text(ev)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .refreshable {
+            await loadBrainExtras()
+        }
+    }
+
+    private var brainProactiveContent: some View {
+        List {
+            Section {
+                Button {
+                    Task { await triggerProactiveRun() }
+                } label: {
+                    HStack {
+                        Image(systemName: "sparkles")
+                            .foregroundStyle(theme.accent)
+                        Text("Réfléchir maintenant (MOX)")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                    }
+                }
+            }
+
+            Section("Questions de MOX (\(questions.count))") {
+                if questions.isEmpty {
+                    Text("Aucune question ouverte — MOX te demandera dès qu'il a un doute.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(questions) { q in
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text(q.category)
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .iosGlassPill(tint: theme.accent)
+                                Spacer()
+                                Button("Ignorer", role: .destructive) {
+                                    Task { await dismissQuestion(q.id) }
+                                }
+                                .font(.caption2)
+                            }
+                            Text(q.question)
+                                .font(.subheadline.weight(.semibold))
+                            if !q.context.isEmpty {
+                                Text(q.context)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if !q.suggestedOptions.isEmpty {
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 6) {
+                                        ForEach(q.suggestedOptions, id: \.self) { opt in
+                                            Button {
+                                                Task { await answerQuestion(q.id, answer: opt) }
+                                            } label: {
+                                                Text(opt)
+                                                    .font(.caption.weight(.medium))
+                                                    .padding(.horizontal, 10)
+                                                    .padding(.vertical, 5)
+                                            }
+                                            .iosGlassPill(tint: theme.accent)
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                }
+                            }
+                            HStack(spacing: 8) {
+                                TextField("Ta réponse…", text: Binding(
+                                    get: { questionAnswers[q.id] ?? "" },
+                                    set: { questionAnswers[q.id] = $0 }
+                                ))
+                                .textFieldStyle(.roundedBorder)
+                                .font(.caption)
+                                Button("OK") {
+                                    let ans = (questionAnswers[q.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if !ans.isEmpty {
+                                        Task { await answerQuestion(q.id, answer: ans) }
+                                    }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .tint(theme.accent)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            }
+
+            Section("Propositions proactives (\(proposals.count))") {
+                if proposals.isEmpty {
+                    Text("Aucune proposition en attente.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(proposals) { p in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("\(p.category) · P\(p.priority)")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .iosGlassPill(tint: IOSTheme.statusOK)
+                                Spacer()
+                                Button("Ignorer", role: .destructive) {
+                                    Task { await updateProposal(p.id, status: "dismissed") }
+                                }
+                                .font(.caption2)
+                            }
+                            Text(p.title)
+                                .font(.subheadline.weight(.semibold))
+                            Text(p.summary)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            if !p.rationale.isEmpty {
+                                Text(p.rationale)
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                            }
+                            Button {
+                                Task {
+                                    await updateProposal(p.id, status: "accepted")
+                                    let prompt = p.actionPlan.isEmpty ? "\(p.title) : \(p.summary)" : p.actionPlan
+                                    onAskMox?(prompt)
+                                }
+                            } label: {
+                                Label("Lancer avec MOX", systemImage: "play.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .tint(theme.accent)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .refreshable {
+            await loadBrainExtras()
+        }
+    }
+
+    private var brainMemoriesContent: some View {
         VStack(spacing: 8) {
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -416,6 +665,11 @@ struct BrainCronsView: View {
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 2)
                                         .iosGlassPill(tint: theme.accent)
+                                    if let ev = mem.eventDate, !ev.isEmpty {
+                                        Text(ev)
+                                            .font(.caption2.monospaced())
+                                            .foregroundStyle(.secondary)
+                                    }
                                     if !mem.subject.isEmpty {
                                         Text(mem.subject)
                                             .font(.subheadline.weight(.semibold))
@@ -516,8 +770,60 @@ struct BrainCronsView: View {
     private func reloadAll() async {
         async let s: () = loadStats()
         async let m: () = loadMemories()
+        async let e: () = loadBrainExtras()
         async let c: () = loadCrons()
-        _ = await (s, m, c)
+        _ = await (s, m, e, c)
+    }
+
+    private func loadBrainExtras() async {
+        guard let client = connection.client else { return }
+        if let g = try? await client.fetchBrainGraph(limit: 80) { brainGraph = g }
+        if let q = try? await client.fetchBrainQuestions(status: "open") { questions = q }
+        if let p = try? await client.fetchBrainProposals(status: "open") { proposals = p }
+    }
+
+    private func answerQuestion(_ id: Int, answer: String) async {
+        guard let client = connection.client else { return }
+        do {
+            let res = try await client.answerBrainQuestion(id: id, answer: answer)
+            questionAnswers[id] = nil
+            showToast(res.message)
+            IOSHaptics.success()
+            await reloadAll()
+        } catch {
+            errorMsg = error.localizedDescription
+            IOSHaptics.error()
+        }
+    }
+
+    private func dismissQuestion(_ id: Int) async {
+        guard let client = connection.client else { return }
+        _ = try? await client.dismissBrainQuestion(id: id)
+        await loadBrainExtras()
+    }
+
+    private func updateProposal(_ id: Int, status: String) async {
+        guard let client = connection.client else { return }
+        _ = try? await client.updateBrainProposalStatus(id: id, status: status)
+        await loadBrainExtras()
+    }
+
+    private func triggerDeepLink() async {
+        guard let client = connection.client else { return }
+        if let res = try? await client.triggerBrainDeepLink() {
+            showToast(res.message)
+            try? await Task.sleep(for: .seconds(4))
+            await loadBrainExtras()
+        }
+    }
+
+    private func triggerProactiveRun() async {
+        guard let client = connection.client else { return }
+        if let res = try? await client.triggerBrainProactiveRun() {
+            showToast(res.message)
+            try? await Task.sleep(for: .seconds(4))
+            await loadBrainExtras()
+        }
     }
 
     private func loadStats() async {

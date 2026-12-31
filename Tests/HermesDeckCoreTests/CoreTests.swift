@@ -788,4 +788,59 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(st2.status, "failed")
         XCTAssertEqual(st2.error, "boom")
     }
+
+    func testMarkdownImmichGalleryBlockParsing() throws {
+        let md = """
+        Voici les souvenirs trouvés :
+        ```mox-immich
+        [
+          {"id":"img-1","type":"IMAGE","date":"2026-08-14","city":"Nice","caption":"Couché de soleil","immich_url":"http://192.0.2.10:2283/photos/img-1"},
+          {"id":"vid-2","type":"VIDEO","date":"2026-08-15","city":"Nice","caption":"Vagues sur la plage","timecode":42.5,"snippet":"Audio: regarde le bateau","immich_url":"http://192.0.2.10:2283/photos/vid-2"}
+        ]
+        ```
+        Bonne redécouverte !
+        """
+        let blocks = MarkdownBlockParser.parse(md)
+        XCTAssertEqual(blocks.count, 3)
+        if case .immichGallery(let cards) = blocks[1] {
+            XCTAssertEqual(cards.count, 2)
+            XCTAssertEqual(cards[0].id, "img-1")
+            XCTAssertFalse(cards[0].isVideo)
+            XCTAssertEqual(cards[1].id, "vid-2")
+            XCTAssertTrue(cards[1].isVideo)
+            XCTAssertEqual(cards[1].timecode, 42.5)
+            XCTAssertEqual(cards[1].snippet, "Audio: regarde le bateau")
+        } else {
+            XCTFail("Expected .immichGallery block")
+        }
+    }
+
+    func testBrainGraphQuestionsProposalsAndEventDateDecoding() throws {
+        let dec = JSONDecoder()
+        let memJSON = Data("""
+        {"id":42,"kind":"fact","subject":"Test","content":"Body","tags":"t","importance":8,"source":"mox","createdAt":"2026-12-31T00:00:00Z","eventDate":"2026-12-30"}
+        """.utf8)
+        let mem = try dec.decode(BrainMemoryDTO.self, from: memJSON)
+        XCTAssertEqual(mem.eventDate, "2026-12-30")
+
+        let graphJSON = Data("""
+        {"edges":[{"id":1,"src":"MOX","rel":"UTILISE","dst":"Splash","evidence":"local"}],"memoryLinks":[{"id":2,"srcId":10,"srcSubject":"A","dstId":11,"dstSubject":"B","rel":"COMPLETE","rationale":"R"}]}
+        """.utf8)
+        let graph = try dec.decode(BrainGraphDTO.self, from: graphJSON)
+        XCTAssertEqual(graph.edges.count, 1)
+        XCTAssertEqual(graph.memoryLinks.count, 1)
+        XCTAssertEqual(graph.memoryLinks[0].rel, "COMPLETE")
+
+        let qJSON = Data("""
+        [{"id":3,"question":"30 ou 31 ?","context":"ctx","category":"contradiction","suggestedOptions":["30","31"],"relatedMemoryIds":[584,514],"status":"open","answer":""}]
+        """.utf8)
+        let qs = try dec.decode([BrainQuestionDTO].self, from: qJSON)
+        XCTAssertEqual(qs.first?.suggestedOptions, ["30", "31"])
+
+        let pJSON = Data("""
+        [{"id":4,"title":"Nettoyer doublon","summary":"Vérifier hash","rationale":"SSD","actionPlan":"Compare hash","category":"optimization","priority":8,"status":"open"}]
+        """.utf8)
+        let ps = try dec.decode([ProactiveProposalDTO].self, from: pJSON)
+        XCTAssertEqual(ps.first?.priority, 8)
+    }
 }

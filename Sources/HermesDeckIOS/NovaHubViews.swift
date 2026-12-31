@@ -245,7 +245,13 @@ struct LifeMemoryHubView: View {
                         onAskMox(prompt)
                     }
                 } else {
-                    BrainCronsView(connection: connection, phoneNode: phoneNode, initialSegment: 0, embeddedBrainOnly: true)
+                    BrainCronsView(
+                        connection: connection,
+                        phoneNode: phoneNode,
+                        initialSegment: 0,
+                        embeddedBrainOnly: true,
+                        onAskMox: { prompt in onAskMox(prompt) }
+                    )
                 }
             }
         }
